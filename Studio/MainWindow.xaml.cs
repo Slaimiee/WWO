@@ -67,25 +67,10 @@ public partial class MainWindow : Window
         {
             try
             {
-                connection = await PipeServerManager.StartAsync();
-                connection.EventReceived += message =>
-                {
-                    if (message.GetProperty("type").GetString() is "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED")
-                    {
-                        Dispatcher.BeginInvoke(async () => await HandleRecordingEvent(message));
-                        return;
-                    }
-                    var update = ScenarioAdapter.DecodeEvent(message);
-                    Dispatcher.BeginInvoke(() => ApplyWorkspaceEvent(update));
-                };
-                connection.Disconnected += () => Dispatcher.BeginInvoke(() =>
-                {
-                    RestoreAfterRecording();
-                    ClearWorkspaceFeedback();
-                });
+                await ConnectProfile();
                 if (closing)
                 {
-                    connection.Dispose();
+                    connection?.Dispose();
                     return;
                 }
                 await ShowPage("control");
@@ -370,6 +355,7 @@ public partial class MainWindow : Window
                     break;
                 }
                 var target = Card("Cửa sổ mục tiêu");
+                target.Children.Add(ProfileToolbar());
                 target.Children.Add(Table("windows", 200, "bind"));
                 target.Children.Add(Buttons(("refresh", "Quét lại"), ("bind", "Khóa HWND"), ("unlock", "Bỏ khóa")));
                 boundStatus = Caption();
@@ -392,8 +378,10 @@ public partial class MainWindow : Window
                 var images = Card("Ảnh trong Resources", assets, 0);
                 images.Children.Add(TourMenuButton());
                 images.Children.Add(Table("images", 232, fill: "file"));
-                images.Children.Add(Field("file"));
-                images.Children.Add(Buttons(("capture", "Chụp thêm mẫu"), ("test", "Quét thử"), ("deleteImage", "Xóa mẫu mới nhất")));
+                var imageField = Field("file");
+                images.Children.Add(imageField);
+                images.Children.Add(AssetGallery(imageField));
+                images.Children.Add(Buttons(("capture", "Chụp thêm mẫu"), ("test", "Quét thử")));
                 var captureHint = Caption();
                 captureHint.Text = "Giữ cùng tên ảnh để chụp thêm biến thể. Quét thử báo mẫu khớp.";
                 captureHint.TextWrapping = TextWrapping.Wrap;
@@ -586,6 +574,8 @@ public partial class MainWindow : Window
                 break;
             case "editable":
                 var editable = new ComboBox { IsEditable = true, IsTextSearchEnabled = false, ItemsSource = options, Text = value };
+                if (id is "file" or "value")
+                    DecorateAssetPicker(editable);
                 inputs[id] = () => editable.Text;
                 setInput[id] = newValue => editable.Text = newValue;
                 var editableHint = id switch
@@ -642,7 +632,9 @@ public partial class MainWindow : Window
         var entries = records.Where(row => row[0] == "row" && row[1] == id)
             .Select(row => new TableRow(row[2], row[3..])).ToArray();
         var list = new ListView { ItemsSource = entries, Height = height, SelectedIndex = int.Parse(definition[2]) - 1,
-            DisplayMemberPath = definition[3].Length == 0 ? nameof(TableRow.Label) : "" };
+            DisplayMemberPath = definition[3].Length == 0 && id != "images" ? nameof(TableRow.Label) : "" };
+        if (id == "images")
+            list.ItemTemplate = AssetTemplate(nameof(TableRow.Key), nameof(TableRow.Label));
         if (definition[3].Length > 0)
         {
             var view = new GridView();

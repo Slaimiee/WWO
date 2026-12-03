@@ -48,7 +48,15 @@ Vùng được căn theo chiều rộng và chiều cao client hiện tại. Ch�
 ```mermaid
 flowchart LR
     Workspace["Block workspace<br/>BlockWorkspace.cs"] -->|Lệnh danh mục và luật| Adapter["Scenario adapter<br/>ScenarioAdapter.cs"]
-    Editor["Program editor<br/>ProgramWorkspace.cs"] -->|Bản sửa chương trình| Adapter
+    Editor["Program workspace<br/>ProgramWorkspace.cs"] -->|Bản sửa chương trình| Adapter
+    Expressions["Block expressions<br/>BlockExpressions.cs"] <-->|Khe điều kiện và tọa độ| Editor
+    Editor -->|Kiểm tra bản nháp| Validate["VALIDATE_PROGRAM"]
+    Validate --> Pipe
+    Workspace -->|Quét thử khối khi macro dừng| Probe["TEST_BLOCK"]
+    Probe --> Pipe
+    Profiles["Hồ sơ kịch bản · Nhập/xuất ZIP"] --> Window
+    Assets["Thư viện vùng và ảnh · Gallery PNG"] --> Window
+    Profiles --> Assets
     Codec["ScenarioPrograms.cs<br/>Mã hóa biểu thức và cây khối"] -->|Chuyển đổi đầu vào| Adapter
     Adapter -->|Lệnh và cây JSON| Window["Studio window<br/>MainWindow.xaml.cs"]
     Window -->|Gửi lệnh| Pipe["Pipe manager<br/>PipeServerManager.cs"]
@@ -58,10 +66,14 @@ flowchart LR
         Engine --> Bridge
         Bridge --> Automation
         Automation --> Setup["Set up và luồng phòng"]
-        Automation --> Recognition["PNG, FindText, RGB, OCR"]
+        Automation --> Capture["Chụp client / vùng"]
+        Capture --> OCR["OCR recognition"]
+        Capture --> Image["Image / Pixel matching<br/>PNG đa tỷ lệ, FindText, RGB"]
         Automation --> Rules["Rules và Actions"]
         Rules --> Signals["Signal transmission / Receive"]
         Rules --> Programs["Thực thi block và Expression"]
+        Rules --> Capture
+        Setup --> Capture
         Bridge <-->|Đọc và lưu trạng thái biên tập| Compat["Trạng thái trong RAM<br/>wolvesville-authoring-state.ahk"]
     end
     Signals -.->|Transmit| Bridge
@@ -87,6 +99,10 @@ Workspace có khe boolean và tọa độ riêng. Trong nhóm, kéo Transmit và
 **Program editor · JSON** hiển thị cây của workspace đang sửa. **Sync → Khối** gửi `VALIDATE_PROGRAM` để AHK xác thực cây, sau đó dựng lại các khối và giữ ID. **Lưu khối** hoặc **Lưu bản nháp** vẫn là bước ghi cấu hình.
 
 `TEST_BLOCK` là lệnh Studio mở rộng, nhận `kind` (step, transmit, condition, action), `row`, `target` cho điều kiện và cây `program` tùy chọn cho Action. Chạy thử yêu cầu macro dừng và đã khóa HWND. Thao tác mặc định xem trước. Tùy chọn thực thi riêng dùng `execute:true` cho Click/Swipe. Cả hai trả ACK `TEST_RESULT` kèm thông báo, gồm văn bản OCR thực đọc khi có dữ liệu. Lỗi nhận diện lúc chạy phát `EVENT_RECOGNITION_DIAGNOSTIC` để thẻ hiện viền đỏ và nguyên nhân. Detail rỗng xóa lỗi cũ.
+
+Trong **Kết nối & Thu mẫu**, chọn một thư mục có kịch bản để đổi hồ sơ hoặc chọn thư mục trống để tạo hồ sơ mới. Gói ZIP mang theo kịch bản, vùng tọa độ, PNG gốc và biến thể. Studio yêu cầu thư mục trống khi nhập và cần khóa lại cửa sổ mỗi lần đổi hồ sơ. Chọn tên ảnh để xem các biến thể và chuyển từng mẫu lỗi vào Thùng rác.
+
+Khi quét PNG trên cửa sổ hiện trước, bộ nhận diện thử kích thước theo tỷ lệ vùng đã lưu trước, sau đó thử 0,95×, 1,05×, 0,9×, 1,1×, 0,8× và 1,2× quanh kích thước đó. Các bitmap co giãn được giữ trong RAM với số lượng giới hạn. Bộ nhận diện dùng `ImageSearch` với dung sai màu đang đặt. Chạy ngầm tiếp tục dùng FindText với kích thước của mẫu gốc và các biến thể đã chụp.
 
 Studio đang chạy qua `PipeServerManager` và `StudioBridgeTransport` với JSON Lines, heartbeat hai chiều và Windows Job Object. Tệp `Wolvesville.Studio.json` dùng [schema lưu trữ đang triển khai](studio-storage.schema.json), lưu program thành cây stack, block, nhánh và toán hạng. Studio đọc được snapshot `studio-compat-1` cũ và ghi định dạng `studio-compat-2` khi lưu. `SYNC_CONFIG` chuyển cây này qua pipe để AHK kiểm tra và biên dịch vào RAM. `READ_CONFIG` xuất dạng nội bộ của engine để tiếp tục hỗ trợ trình chỉnh sửa hiện có. `GET_AUTHORING_VIEW / EDIT_AUTHORING_ITEM` dùng object JSON có tên trường để truy vấn hoặc sửa cấu hình biên tập. Schema kịch bản v1 bên dưới vẫn là đích cho mô hình tham chiếu chung giữa Studio và runtime.
 

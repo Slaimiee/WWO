@@ -33,6 +33,8 @@ internal sealed class PipeServerManager : IDisposable
 
     public event Action<JsonElement>? EventReceived;
     public event Action? Disconnected;
+    public string ProfileDirectory => Path.GetDirectoryName(scenarioPath)!;
+    public string ResourceDirectory => Path.Combine(ProfileDirectory, "Resources");
 
     private PipeServerManager(Process engine, NamedPipeServerStream pipe, SafeFileHandle job, string session, string directory)
     {
@@ -43,13 +45,14 @@ internal sealed class PipeServerManager : IDisposable
         scenarioPath = Path.Combine(directory, "Wolvesville.Studio.json");
     }
 
-    public static async Task<PipeServerManager> StartAsync()
+    public static async Task<PipeServerManager> StartAsync(string? profileDirectory = null)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk")))
             directory = directory.Parent;
         if (directory is null)
             throw new IOException("Không tìm thấy wolvesville-studio-engine.ahk.");
+        var profile = profileDirectory ?? directory.FullName;
 
         var session = Guid.NewGuid().ToString("N");
         var name = $"WolvesvilleStudio-{session}";
@@ -58,8 +61,9 @@ internal sealed class PipeServerManager : IDisposable
         start.ArgumentList.Add(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk"));
         start.ArgumentList.Add(name);
         start.ArgumentList.Add(Environment.ProcessId.ToString());
-        start.Environment["WOLVESVILLE_STUDIO_JSON"] =
-            File.Exists(Path.Combine(directory.FullName, "Wolvesville.Studio.json")) ? "1" : "0";
+        start.Environment["WOLVESVILLE_STUDIO_JSON"] = profileDirectory is not null ||
+            File.Exists(Path.Combine(profile, "Wolvesville.Studio.json")) ? "1" : "0";
+        start.Environment["WOLVESVILLE_RESOURCES"] = Path.Combine(profile, "Resources");
 
         var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -76,7 +80,7 @@ internal sealed class PipeServerManager : IDisposable
             await server.WaitForConnectionAsync(timeout.Token).ConfigureAwait(false);
             if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out var pid) || pid != process.Id)
                 throw new IOException("Tiến trình kết nối Named Pipe không hợp lệ.");
-            connection = new PipeServerManager(process, server, job, session, directory.FullName);
+            connection = new PipeServerManager(process, server, job, session, profile);
             _ = Task.Run(connection.ReadAsync);
             if (await connection.hello.Task.WaitAsync(timeout.Token).ConfigureAwait(false) != process.Id)
                 throw new IOException("PID gói HELLO không hợp lệ.");

@@ -165,6 +165,15 @@ class StudioBridgeTransport {
                 this.recorder.Discard()
                 return {type: "RECORD_DISCARDED"}
             case "TEST_OCR_IMAGE": return this.recorder.TestOcr(body)
+            case "DELETE_IMAGE_SAMPLE":
+                if this.macro.IsBusy()
+                    throw Error("Dừng macro trước khi xóa ảnh mẫu.")
+                for sample in this.macro.SamplePaths(body["file"])
+                    if sample.number = body["number"] {
+                        FileRecycle(sample.path)
+                        return {type: "IMAGE_SAMPLE_DELETED"}
+                    }
+                throw Error("Mẫu ảnh đã thay đổi. Hãy mở lại danh sách ảnh.")
             case "IMPORT_RECORD_FRAME": return this.recorder.Import(body)
             case "TEST_BLOCK":
                 return this.ProbeBlock(body)

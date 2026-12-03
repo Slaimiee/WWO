@@ -313,7 +313,8 @@ class WolvesvilleWindows {
 class WolvesvilleMacro {
     __New(manager) {
         this.manager := manager
-        this.resources := A_ScriptDir "\Resources"
+        resources := this.manager.studio ? EnvGet("WOLVESVILLE_RESOURCES") : ""
+        this.resources := resources != "" ? resources : A_ScriptDir "\Resources"
         this.setup := WolvesvilleSetup(this)
         this.steps := this.setup.steps
         this.state := "idle"
@@ -596,26 +597,47 @@ class WolvesvilleMacro {
             return 0
         if this.HasOwnProp("background") && this.background
             return this.FindBoundPng(hwnd, area, templates)
-        for sample in templates {
-            bitmap := sample.bitmap
-            if area.HasOwnProp("sx") && (area.sx != 1 || area.sy != 1) {
-                w := Max(1, Round(bitmap.w * area.sx))
-                h := Max(1, Round(bitmap.h * area.sy))
+        sx := area.HasOwnProp("sx") ? area.sx : 1
+        sy := area.HasOwnProp("sy") ? area.sy : 1
+        seen := Map()
+        ; Try the calibrated size for all variants before trying object size changes.
+        for ratio in [1, 0.95, 1.05, 0.9, 1.1, 0.8, 1.2] {
+            for sample in templates {
+                if !WinActive(hwnd)
+                    return 0
+                original := sample.bitmap
+                w := Max(1, Round(original.w * sx * ratio))
+                h := Max(1, Round(original.h * sy * ratio))
                 key := w "x" h
-                if !sample.HasOwnProp("scale") || sample.scale != key {
-                    sample.scaled := ScreenBitmap.Copy(w, h, 0, 0, bitmap.handle, bitmap.w, bitmap.h)
-                    sample.scale := key
-                }
-                bitmap := sample.scaled
+                if !seen.Has(original.handle)
+                    seen[original.handle] := Map()
+                sizes := seen[original.handle]
+                if w > area.w || h > area.h || sizes.Has(key)
+                    continue
+                sizes[key] := true
+                bitmap := this.ScaledSample(sample, w, h)
+                if ImageSearch(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
+                    "*" this.tolerance " HBITMAP:*" bitmap.handle)
+                    && WinActive(hwnd) && this.OwnsArea(hwnd, x, y, w, h)
+                    return {x: x, y: y, w: w, h: h, label: sample.label}
             }
-            if area.w < bitmap.w || area.h < bitmap.h
-                continue
-            if ImageSearch(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
-                "*" this.tolerance " HBITMAP:*" bitmap.handle)
-                && WinActive(hwnd) && this.OwnsArea(hwnd, x, y, bitmap.w, bitmap.h)
-                return {x: x, y: y, w: bitmap.w, h: bitmap.h, label: sample.label}
         }
         return 0
+    }
+
+    ScaledSample(sample, w, h) {
+        original := sample.bitmap
+        if w = original.w && h = original.h
+            return original
+        if !sample.HasOwnProp("scaled")
+            sample.scaled := Map()
+        key := w "x" h
+        if !sample.scaled.Has(key) {
+            if sample.scaled.Count >= 14
+                sample.scaled.Clear()
+            sample.scaled[key] := ScreenBitmap.Copy(w, h, 0, 0, original.handle, original.w, original.h)
+        }
+        return sample.scaled[key]
     }
 
     FindBoundPng(hwnd, area, templates) {

@@ -159,7 +159,7 @@ public partial class MainWindow
         entry.Status.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
         entry.Tile.ToolTip = error ?? (active
             ? Details(workspacePaused ? "Tạm ngưng" : entry.Signal ? "Đang phát" : "Đang chạy khối", payload ?? "")
-            : null);
+            : entry.Tile.Tag);
     }
 
     private void RefreshWorkspaceFeedback()
@@ -454,9 +454,11 @@ public partial class MainWindow
                     row[4].Length > 0 ? $"Nhóm {row[4]}" : "", row[7].Length > 0 ? $"Vùng {row[7]}" : "Toàn cửa sổ",
                     row[5] == "1" ? $"PNG {row[6]}" : $"OCR {row[6]}");
                 var order = steps.Length > 1 ? new BlockOrder("moveStep", stage[1], Index(row)) : null;
-                section.Children.Add(AddBlockTools(BlockTile(row[3], details, Blue, () => BlockCommand("editStep", Index(row)), order,
+                var step = AddBlockTools(BlockTile(row[3], details, Blue, () => BlockCommand("editStep", Index(row)), order,
                     position > 0 ? Index(steps[position - 1]) : 0, position + 1 < steps.Length ? Index(steps[position + 1]) : 0),
-                    "pickStep", Index(row), probe: "step"));
+                    "pickStep", Index(row), probe: "step");
+                if (row[5] == "1") AttachAssetPreview(step, row[6]);
+                section.Children.Add(step);
             }
         }
     }
@@ -528,6 +530,7 @@ public partial class MainWindow
             var tile = TrackRuntimeTile(AddBlockTools(BlockTile($"Phát tín hiệu {row[2]}",
                 $"Phát khi {match} tại vùng {row[6]}{hold}.", Teal,
                 () => BlockCommand("editTransmit", Index(row))), "pickTransmit", Index(row), probe: "transmit"), row[2], signal: true);
+            if (row[5] == "1") AttachAssetPreview(tile, row[7]);
             var source = BlockButton("⬡ Kéo tín hiệu", () => Task.CompletedTask);
             source.HorizontalAlignment = HorizontalAlignment.Left;
             source.IsEnabled = !running;
@@ -611,12 +614,14 @@ public partial class MainWindow
             foreach (var condition in conditions[row[1]])
             {
                 var number = int.Parse(condition[2], CultureInfo.InvariantCulture);
-                nested.Children.Add(TrackRuntimeTile(AddBlockTools(BlockTile(condition[3], Details(condition[7] == "1" ? "" : "Đã tắt",
+                var conditionTile = TrackRuntimeTile(AddBlockTools(BlockTile(condition[3], Details(condition[7] == "1" ? "" : "Đã tắt",
                     condition[4], condition[5], condition[6].Length > 0 ? $"Khi nhận {condition[6]}" : ""),
                     Violet, () => BlockCommand("editCondition", id, number)),
                     condition.Length > 8 && condition[8] is "1" or "2" or "3" or "4" or "5" or "10" or "11"
                         && !condition[4].EndsWith('*') ? "pickCondition" : null, id, number, "condition"),
-                    row.Length > 10 ? $"condition/{row[10]}/{number}" : ""));
+                    row.Length > 10 ? $"condition/{row[10]}/{number}" : "");
+                if (condition.Length > 8 && condition[8] is "1" or "2" or "9") AttachAssetPreview(conditionTile, condition[5]);
+                nested.Children.Add(conditionTile);
             }
         }
     }

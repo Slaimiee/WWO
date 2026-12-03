@@ -754,6 +754,18 @@ public partial class MainWindow
                 }
                 if (node.Kind == "action" && program.Length > 5)
                     properties.Children.Add(BlockButton("▶ Chạy thử khối", () => TestAction(false)));
+                if (values.Children.Count > 0)
+                    properties.Children.Add(BlockButton("Kiểm tra biểu thức", async () =>
+                    {
+                        if (connection is null || busy) return;
+                        try
+                        {
+                            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                            await connection.SendAsync("VALIDATE_PROGRAM", new { program = ScenarioAdapter.ProgramTree(CurrentRows()) }, timeout.Token);
+                            ShowNotice("Các khối và biểu thức trong bản nháp hợp lệ.");
+                        }
+                        catch (Exception ex) { ShowNotice(ex.Message, error: true); }
+                    }));
                 properties.Children.Add(BlockButton("Đưa ô chỉnh sửa về khối", () =>
                 {
                     inspectedNode = null;
@@ -919,8 +931,18 @@ public partial class MainWindow
                     var text = new TextBox { Text = expression.Value, MinWidth = 50,
                         MaxWidth = 155, BorderThickness = new Thickness(0) };
                     AutomationProperties.SetName(text, label);
-                    text.TextChanged += (_, _) => { expression.Value = text.Text; change(expression); };
+                    var hint = new TextBlock { Foreground = Brush("Danger"), TextWrapping = TextWrapping.Wrap };
+                    void RefreshHint()
+                    {
+                        var valid = expression.Kind != 'n' || System.Text.RegularExpressions.Regex.IsMatch(text.Text, @"\A-?[0-9]{1,9}\z");
+                        hint.Text = valid ? "" : "Nhập số nguyên, tối đa 9 chữ số.";
+                        hint.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
+                        tile.BorderBrush = valid ? Logic.Line : Brush("Danger");
+                    }
+                    text.TextChanged += (_, _) => { expression.Value = text.Text; change(expression); RefreshHint(); };
                     content.Children.Add(Pill(text));
+                    content.Children.Add(hint);
+                    RefreshHint();
                     break;
             }
             return tile;
