@@ -20,8 +20,6 @@ internal static class ScenarioAdapter
         return new([header], ProgramTree(blocks));
     }
 
-    public static object WorkspaceBody(string[][] rows) => new { rows };
-
     public static JsonElement ProgramTree(IEnumerable<string[]> rows)
     {
         var blocks = new JsonArray();
@@ -48,6 +46,7 @@ internal static class ScenarioAdapter
             "EVENT_TX_UPDATE" => (Field("signalId"),
                 body.GetProperty("active").GetBoolean() ? "active" : "inactive", FormatPayload(body.GetProperty("payload"))),
             "EVENT_RUN_STATE" => ("", Field("state"), null),
+            "EVENT_GROUP_UPDATE" => (Field("name"), body.GetProperty("active").GetBoolean() ? "active" : "inactive", null),
             "EVENT_RECOGNITION_DIAGNOSTIC" => (Field("key"), "", Field("detail")),
             _ => throw new InvalidOperationException("Sự kiện AutoHotkey chưa được hỗ trợ.")
         };

@@ -226,8 +226,10 @@ class WolvesvilleRecorder {
             throw Error("Tên vùng đã dùng hoặc không hợp lệ. Chọn tên mới.")
         if !name || StrLen(name) > 80 || InStr(name, "|")
             throw Error("Tên thành phần không hợp lệ.")
-        if !RegExMatch(component, "^(setup|rule)$") || !RegExMatch(recognition, "^(image|ocr|pixel)$")
+        if !RegExMatch(component, "^(setup|rule|transmit)$") || !RegExMatch(recognition, "^(image|ocr|pixel)$")
             throw Error("Loại xuất hoặc nhận diện không hợp lệ.")
+        if component = "transmit" && (r.IsSignal(name) || r.actions.tx.items.Length >= 200)
+            throw Error("Tên tín hiệu đã dùng hoặc đã đạt giới hạn số tín hiệu.")
         if component = "rule" {
             if r.IsSignal(name) || r.IsSignal(name " · nhận diện") || r.rules.Length >= 100 || r.actions.tx.items.Length >= 200
                 throw Error("Tên đã dùng hoặc đã đạt giới hạn cấu hình.")
@@ -253,12 +255,13 @@ class WolvesvilleRecorder {
         if component = "setup" && (Type(stage) != "Integer" || stage < 1 || stage > 3 || this.macro.steps.Length >= 100)
             throw Error("Giai đoạn hoặc số lượng bước setup không hợp lệ.")
         clickRegion := region "-click"
-        if frame.actionType = "key" || r.regions.Has(clickRegion)
+        if component != "transmit" && (frame.actionType = "key" || r.regions.Has(clickRegion))
             throw Error("Chọn khung có thao tác chuột và dùng tên vùng mới.")
         if source = 1
             this.macro.StoreSample(value, image)
         r.regions[region] := rect
-        r.regions[clickRegion] := {x:frame.clientX, y:frame.clientY, w:1, h:1, clientW:frame.clientW, clientH:frame.clientH}
+        if component != "transmit"
+            r.regions[clickRegion] := {x:frame.clientX, y:frame.clientY, w:1, h:1, clientW:frame.clientW, clientH:frame.clientH}
         if component = "setup" {
             steps := this.macro.steps.Clone()
             setup := {label:name, file:source = 1 ? value : "", stage:stage, source:source, group:"", wait:0,
@@ -277,6 +280,10 @@ class WolvesvilleRecorder {
                 steps.Push(setup)
             this.macro.setup.Save(steps)
             this.macro.setup.Refresh()
+        } else if component = "transmit" {
+            r.actions.tx.items.Push({name:name, owner:"", source:source, region:region, value:value,
+                mode:1, stop:"", payloadExpression:""})
+            r.actions.tx.Refresh()
         } else {
             group := ""
             if !r.actions.groups.Length

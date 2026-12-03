@@ -280,12 +280,12 @@ public partial class RecordingExtractorWindow : Window
     {
         if (frame is null || crop.Width == 0 || working)
             return;
-        if (frame.ActionType == "key")
+        var component = Component.SelectedIndex switch { 1 => "transmit", 2 => "rule", _ => "setup" };
+        if (frame.ActionType == "key" && component != "transmit")
         {
             Result.Text = "Khung phím dùng để xem nhận diện. Chọn khung bấm hoặc kéo để xuất thao tác Click.";
             return;
         }
-        var component = Component.SelectedIndex == 0 ? "setup" : "rule";
         var open = OpenAfterCreate.IsChecked == true;
         var exported = false;
         if (component == "setup" && Stage.SelectedIndex == 1 && MessageBox.Show(this,

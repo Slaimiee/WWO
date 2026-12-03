@@ -1,21 +1,15 @@
 ﻿class WolvesvilleStudioBridge extends StudioBridgeTransport {
-    Request(request) {
-        lines := StrSplit(request, Chr(10))
-        command := this.Split(lines.RemoveAt(1))
-        if command[1] = "state"
+    AuthoringCommand(verb, page, action := "", row := 0, fields := unset, target := "") {
+        if verb = "state"
             return this.State()
-        if command[1] = "quit"
-            ExitApp()
-        page := command[2]
         if this.macro.IsBusy() && page != "control" {
-            readOnly := (command[1] = "view" && page = "blocks")
-                || (command[1] = "do" && command.Length = 4
-                    && ((page = "blocks" && command[3] = "editProgram")
-                    || (page = "program" && (command[3] = "back" || command[3] = "inspect"))))
+            readOnly := (verb = "view" && page = "blocks")
+                || (verb = "do" && ((page = "blocks" && action = "editProgram")
+                    || (page = "program" && (action = "back" || action = "inspect"))))
             if !readOnly
                 return this.View(page = "program" ? "program" : "blocks")
         }
-        if command[1] = "view" {
+        if verb = "view" {
             if page = "library"
                 this.macro.library.Refresh()
             if page = "setup"
@@ -24,20 +18,16 @@
                 this.blockStatus := ""
             return this.View(page)
         }
-        if command[1] != "do" || command.Length != 4
+        if verb != "do"
             throw Error("Lệnh Studio không hợp lệ.")
-        row := Max(0, Integer(command[4]))
-        if page = "blocks" {
-            pair := lines.Length ? this.Split(lines[1]) : []
-            target := pair.Length = 2 && pair[1] = "target" ? pair[2] : ""
-            return this.View(this.BlockAction(command[3], row, target))
-        }
-        if page = "program" {
-            return this.View(command[3] = "back" ? "blocks" : "program")
-        }
-        this.Apply(page, lines)
-        page := this.Action(page, command[3], row)
-        return this.View(page)
+        if page = "blocks"
+            return this.View(this.BlockAction(action, row, target))
+        if page = "program"
+            return this.View(action = "back" ? "blocks" : "program")
+        if IsSet(fields)
+            this.Apply(page, fields)
+        result := this.Action(page, action, row)
+        return this.View(result = "library" ? "control" : result)
     }
 
     State() {
@@ -46,17 +36,16 @@
         return this.Record("state", m.state, m.capture ? 1 : 0, m.message.Text, m.liveStatus.Text,
             g.boundText.Text, g.status.Text, m.startButton.Enabled, m.pauseButton.Enabled,
             m.stopButton.Enabled, g.bindButton.Enabled, g.unlockButton.Enabled, g.offscreenButton.Enabled,
-            g.restoreButton.Enabled, m.library.status.Text, this.HasOwnProp("pickedPoint") ? this.pickedPoint : "")
+            g.restoreButton.Enabled, m.library.status.Text, this.HasOwnProp("pickedPoint") ? this.pickedPoint : "",
+            this.HasOwnProp("completedQuickCapture") && this.completedQuickCapture ? 1 : 0)
     }
 
-    Apply(page, lines) {
+    Apply(page, values) {
         fields := this.Controls(page)
-        for line in lines {
-            pair := this.Split(line)
-            if pair.Length != 2 || !fields.Has(pair[1])
+        for field, value in values {
+            if !fields.Has(field)
                 continue
-            entry := fields[pair[1]]
-            value := pair[2]
+            entry := fields[field]
             control := entry[2]
             switch entry[1] {
                 case "check": control.Value := value = "1"
@@ -64,7 +53,7 @@
                     if IsInteger(value) && value >= 1 && value <= entry[4].Length
                         control.Choose(Integer(value))
                 case "editable":
-                    if control is Gui.ComboBox
+                    if control.kind = "combo"
                         control.Text := value
                     else
                         control.Value := value
@@ -269,7 +258,24 @@
         status := ""
         data := ""
         switch page {
-            case "control": data := this.Table("windows", g.list, ["Loại", "Tiêu đề", "Tiến trình", "HWND"])
+            case "control":
+                l.Refresh()
+                data := this.Table("windows", g.list, ["Loại", "Tiêu đề", "Tiến trình", "HWND"])
+                    . this.Listbox("images", l.images, l.files) . this.Listbox("regions", l.regions, l.areas)
+                for item in this.SetupTasks()
+                    data .= this.Record("setupMissing", item.label, item.missingRegion ? item.region : "", item.file)
+                start := 0, after := 0
+                for step in s.steps
+                    if a.IsEnabled(step.group) {
+                        start += step.stage = 2
+                        after += step.stage = 3
+                    }
+                if start != 1 || !after
+                    data .= this.Record("setupIncomplete", "Luồng phòng cần đúng một bước Bắt đầu trận và ít nhất một bước Sau trận.")
+                for group in a.groups
+                    data .= this.Record("monitorGroup", group.name, a.IsActive(group.name) && m.state != "idle" ? 1 : 0)
+                for item in t.items
+                    data .= this.Record("monitorSignal", item.name)
             case "library":
                 status := l.status.Text
                 data := this.Listbox("images", l.images, l.files) this.Listbox("regions", l.regions, l.areas)
@@ -314,7 +320,19 @@
             default: throw Error("Trang Studio không tồn tại.")
         }
         reply := this.Record("page", page, status) this.State() data
-        for id, entry in this.Controls(page) {
+        switch page {
+            case "step": reply .= this.Record("inspector", "step", s.editIndex, 0)
+            case "transmit": reply .= this.Record("inspector", "transmit", t.index, 0)
+            case "rule": reply .= this.Record("inspector", "action", r.ruleIndex, 0)
+            case "condition": reply .= this.Record("inspector", "condition", r.ruleIndex, r.conditionIndex)
+        }
+        if page = "setup" || page = "step" || page = "groups" || page = "transmit" || page = "rules" || page = "rule" || page = "condition"
+            reply .= this.BlockRecords()
+        entries := this.Controls(page)
+        if page = "control"
+            for id, entry in this.Controls("library")
+                entries[id] := entry
+        for id, entry in entries {
             kind := entry[1]
             control := entry[2]
             if kind = "checks" {
@@ -325,7 +343,7 @@
                     reply .= this.Record("check", id, checked, control.GetText(row, 1))
                 }
             } else {
-                value := kind = "editable" && control is Gui.ComboBox ? control.Text : control.Value
+                value := kind = "editable" && control.kind = "combo" ? control.Text : control.Value
                 hint := entry.Length > 3 && entry[4] is String ? entry[4] : ""
                 reply .= this.Record("field", id, kind, entry[3], value, hint)
                 if entry.Length > 3 && entry[4] is Array
@@ -342,6 +360,14 @@
         s := m.setup
         this.blockStatus := ""
         switch action {
+            case "captureMissing":
+                this.completedQuickCapture := false
+                tasks := this.SetupTasks()
+                if row < 1 || row > tasks.Length
+                    throw Error("Danh sách thiếu sót đã thay đổi. Hãy kiểm tra lại.")
+                task := tasks[row]
+                m.CaptureRegion(m.manager.gui, ObjBindMethod(m.library, "Report"),
+                    ObjBindMethod(this, "SaveMissingArea", task), false, true, "Khoanh " task.label)
             case "annotatedDemo":
                 this.AddAnnotatedDemo()
             case "loadStandard":
@@ -350,9 +376,9 @@
                 this.wizard := this.SetupTasks()
                 this.wizardIndex := 1
                 this.WizardNext()
-            case "quickSignal":
+            case "quickImage", "quickOcr":
                 m.CaptureRegion(m.manager.gui, ObjBindMethod(m.library, "Report"),
-                    ObjBindMethod(this, "SaveQuickSignal"), false, true, "Khoanh vùng tín hiệu mới")
+                    ObjBindMethod(this, "SaveQuickSignal", action = "quickImage" ? 1 : 2), false, true, "Khoanh vùng tín hiệu mới")
             case "attachTransmit":
                 rule := r.rules[row]
                 item := a.tx.items[Integer(target)]
@@ -365,6 +391,28 @@
                     throw Error("Luật đã có 100 điều kiện.")
                 rule.conditions.Push({kind: 7, region: "", value: item.name, enabled: 1, gate: ""})
                 this.blockStatus := "Đã thêm điều kiện tín hiệu " item.name "."
+            case "attachReceive":
+                group := a.groups[row]
+                item := a.tx.items[Integer(target)]
+                owner := item.owner
+                Loop a.groups.Length {
+                    if !owner
+                        break
+                    if owner = group.name
+                        throw Error("Nhóm không thể chờ tín hiệu do chính nhóm hoặc nhóm con phát.")
+                    index := a.Find(owner)
+                    owner := index ? a.groups[index].parent : ""
+                }
+                for signal in group.receives
+                    if signal = item.name {
+                        this.blockStatus := "Nhóm đã nhận tín hiệu này."
+                        return "blocks"
+                    }
+                group.receives.Push(item.name)
+                if group.receiveMode >= 3
+                    group.receiveMode := 2
+                r.Save()
+                this.blockStatus := "Nhóm " group.name " sẽ chờ tín hiệu " item.name "."
             case "pickPoint":
                 this.pickedPoint := ""
                 m.CaptureRegion(m.manager.gui, ObjBindMethod(m.library, "Report"), ObjBindMethod(this, "SavePickedPoint"), true, true)
@@ -573,21 +621,22 @@
         return this.wizardIndex = this.wizard.Length ? "Đã hoàn thành cài đặt nhanh." : "Đã lưu " task.label "."
     }
 
-    SaveQuickSignal(capture, left, top, width, height) {
+    SaveMissingArea(task, capture, left, top, width, height) {
+        if task.file
+            this.macro.SaveSample(task.file, capture, left, top, width, height)
+        if task.missingRegion && !this.rules.regions.Has(task.region)
+            this.rules.SaveRegion(task.region, capture, left, top, width, height)
+        this.completedQuickCapture := true
+        return "Đã lưu " task.label "."
+    }
+
+    SaveQuickSignal(source, capture, left, top, width, height) {
         m := this.macro
         r := this.rules
         index := 1
         while r.regions.Has("signal-" index) || r.IsSignal("Tín hiệu màn hình " index)
             index += 1
         region := "signal-" index
-        SetTimer(m.selectionWatchTimer, 0)
-        Critical("Off")
-        choice := MsgBox("Có — nhận diện theo Ảnh PNG.`nKhông — lấy chữ bằng OCR.`nHủy — bỏ vùng vừa chọn.",
-            "Nguồn tín hiệu", "YesNoCancel Icon? Owner" capture.overlay.Hwnd)
-        Critical()
-        if choice = "Cancel"
-            return "Đã hủy tạo tín hiệu."
-        source := choice = "Yes" ? 1 : 2
         if source = 1 {
             value := m.NextResourceName("signal")
             m.SaveSample(value, capture, left, top, width, height)
@@ -739,40 +788,16 @@
 
     Listbox(id, control, keys := []) {
         reply := this.Record("table", id, control.Value, "")
-        items := ControlGetItems(control.Hwnd)
+        items := control.items
         for index, name in items
             reply .= this.Record("row", id, index <= keys.Length ? keys[index] : name, name)
         return reply
     }
 
     Record(values*) {
-        line := ""
-        for index, value in values {
-            text := StrReplace(String(value), "\", "\\")
-            text := StrReplace(StrReplace(StrReplace(text, Chr(9), "\t"), Chr(10), "\n"), Chr(13), "\r")
-            line .= (index = 1 ? "" : Chr(9)) text
-        }
-        return line Chr(10)
-    }
-
-    Split(line) {
-        result := []
-        for part in StrSplit(line, Chr(9)) {
-            decoded := ""
-            escape := false
-            Loop Parse part {
-                c := A_LoopField
-                if escape {
-                    decoded .= c = "t" ? Chr(9) : c = "n" ? Chr(10) : c = "r" ? Chr(13) : c
-                    escape := false
-                } else if c = "\" {
-                    escape := true
-                } else {
-                    decoded .= c
-                }
-            }
-            result.Push(decoded)
-        }
-        return result
+        strings := []
+        for value in values
+            strings.Push(String(value))
+        return WolvesvilleJson.Dump(strings) Chr(10)
     }
 }

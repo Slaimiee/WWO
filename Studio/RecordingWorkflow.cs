@@ -92,9 +92,10 @@ public partial class MainWindow
             extractor.ShowDialog();
             if (extractor.LastComponent is { } component)
             {
-                blockSection = component == "rule" ? "rules" : "flow";
+                blockSection = component switch { "rule" => "rules", "transmit" => "groups", _ => "flow" };
                 await ShowPage("blocks");
                 ShowNotice(component == "rule" ? "Đã tạo Transmit và luật. Luật đang tắt để bạn kiểm tra điểm bấm."
+                    : component == "transmit" ? "Đã tạo tín hiệu nhận diện từ bản ghi."
                     : "Đã thêm bước từ bản ghi vào Luồng phòng.");
             }
             if (notice.Length > 0)

@@ -5,24 +5,7 @@
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13"
         UseLayoutRounding="True" SnapsToDevicePixels="True" Background="{StaticResource Canvas}">
     <Grid x:Name="StudioRoot">
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="ShellNavWidth" Width="210"/>
-            <ColumnDefinition Width="*"/>
-        </Grid.ColumnDefinitions>
-        <Border x:Name="ShellNavigation" Grid.Column="0" Background="White" BorderBrush="{StaticResource Border}" BorderThickness="0,0,1,0">
-            <DockPanel Margin="20,24,20,18">
-                <StackPanel DockPanel.Dock="Top" Margin="5,0,0,29">
-                    <TextBlock Text="Wolvesville" FontSize="21" FontWeight="Bold"/>
-                    <TextBlock Text="Macro Studio" Foreground="{StaticResource Muted}" Margin="0,2,0,0"/>
-                </StackPanel>
-                <StackPanel DockPanel.Dock="Bottom" Margin="5,16,0,4">
-                    <TextBlock Text="F8   Tạm ngưng · tiếp tục" Foreground="{StaticResource Muted}"/>
-                    <TextBlock Text="F9   Kết thúc" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
-                </StackPanel>
-                <StackPanel x:Name="Navigation"/>
-            </DockPanel>
-        </Border>
-        <Grid Grid.Column="1" Margin="28,22,28,16">
+        <Grid Margin="28,18,28,16">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
@@ -35,7 +18,8 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock x:Name="Heading" FontSize="30" FontWeight="Bold" Text="Điều khiển"/>
+                    <WrapPanel x:Name="Navigation" Margin="0,0,8,10"/>
+                    <TextBlock x:Name="Heading" FontSize="30" FontWeight="Bold" Text="Kết nối &amp; Thu mẫu"/>
                     <TextBlock x:Name="Description" Foreground="{StaticResource Muted}" Margin="0,4,18,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
@@ -58,6 +42,6 @@
             <Grid x:Name="ProgramPane" Grid.Row="2" Visibility="Collapsed"/>
             <TextBlock x:Name="StatusLine" Grid.Row="3" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
         </Grid>
-        <Canvas x:Name="TourLayer" Grid.ColumnSpan="2" Panel.ZIndex="10" Visibility="Collapsed" Background="Transparent"/>
+        <Canvas x:Name="TourLayer" Panel.ZIndex="10" Visibility="Collapsed" Background="Transparent"/>
     </Grid>
 </Window>

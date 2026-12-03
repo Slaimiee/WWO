@@ -2,6 +2,18 @@
 
 ## Trạng thái triển khai
 
+### Ba tab của Studio
+
+| Tab | Các thao tác |
+| --- | --- |
+| **Kết nối & Thu mẫu** | Khóa HWND, ghi thao tác, quản lý vùng và ảnh. Trình trích xuất có thể tạo riêng một tín hiệu hoặc một bước phòng. |
+| **Thiết kế Kịch bản** | Kho linh kiện, bàn làm việc và thuộc tính nhanh. Kéo tín hiệu vào khe của nhóm để thêm Receive. Chọn tên khối lệnh để đưa tham số sang cột phải. |
+| **Chạy & Giám sát** | Bắt đầu, tạm ngưng, kết thúc, đèn nhóm/tín hiệu và nhật ký. Bắt đầu kiểm tra vùng và ảnh. Chụp ngay mở lớp khoanh vùng. Sau khi lưu thành công, Studio kiểm tra lại danh sách và chạy khi các mục còn thiếu đã được bổ sung. |
+
+Runtime chỉ tạo cửa sổ cho lớp phủ chụp vùng. `wolvesville-authoring-state.ahk` giữ trạng thái tương thích của trình biên tập trong RAM. Không có form Windows cho mô hình này.
+
+JSON Lines sử dụng `GET_AUTHORING_VIEW` với tên trang và `EDIT_AUTHORING_ITEM` với tên trang, hành động, chỉ số và object trường. Phản hồi `AUTHORING_VIEW` nhóm dữ liệu theo mục. Studio vẫn ánh xạ dữ liệu đó cho trình biên tập hiện có. Kịch bản chạy qua `SYNC_CONFIG`. `EVENT_GROUP_UPDATE` báo thay đổi trạng thái nhóm cùng các sự kiện tín hiệu và khối. Bước tách toàn bộ giao dịch biên tập sang model JSON của WPF vẫn còn.
+
 ### Ghi thao tác và trích xuất nhận diện
 
 1. Khóa HWND trong **Điều khiển**, dừng macro nếu đang chạy rồi bấm **Ghi thao tác**. Studio thu nhỏ và engine đưa cửa sổ đã khóa ra trước. Chờ một nhịp trước khi thao tác đầu tiên.
@@ -50,7 +62,7 @@ flowchart LR
         Automation --> Rules["Rules và Actions"]
         Rules --> Signals["Signal transmission / Receive"]
         Rules --> Programs["Thực thi block và Expression"]
-        Bridge <-->|Điều khiển ẩn tương thích| Compat["wolvesville-ui.ahk và form nội bộ"]
+        Bridge <-->|Đọc và lưu trạng thái biên tập| Compat["Trạng thái trong RAM<br/>wolvesville-authoring-state.ahk"]
     end
     Signals -.->|Transmit| Bridge
     Programs -.->|Block| Bridge
@@ -62,11 +74,11 @@ flowchart LR
     Workspace -.->|Trạng thái highlight theo ID| Editor
 ```
 
-WPF là giao diện chính. Engine AHK chỉ khởi động với phiên pipe do Studio tạo, ẩn biểu tượng khay và thoát nếu mở file AHK riêng. Bridge còn sử dụng các điều khiển AHK ẩn để tương thích với bộ biên tập hiện có. Các form sửa bước, luật, điều kiện và Transmit chỉ được tạo khi người dùng mở. Xử lý click chuột riêng của danh sách AHK đã được bỏ. Lớp phủ chọn vùng trên cửa sổ game vẫn mở khi được yêu cầu.
+WPF là giao diện chính. Engine AHK chỉ khởi động với phiên pipe do Studio tạo, ẩn biểu tượng khay và thoát nếu mở file AHK riêng. Bridge dùng đối tượng trạng thái trong RAM để tiếp tục hỗ trợ các trình biên tập hiện có. Lớp phủ chọn vùng trên cửa sổ game vẫn mở khi được yêu cầu.
 
 Nhấn **F1** hoặc **? Hướng dẫn** để soi chức năng. Nút **Xem lại hướng dẫn** mở ba bài có vùng đánh dấu. Trong **Khối macro → Nhóm và tín hiệu**, nút **+ Tạo kịch bản mẫu có chú thích** thêm một Transmit OCR, một nhóm nhận, một luật và hai khối Nếu/Log để minh họa. Mẫu chỉ ghi trạng thái.
 
-Lệnh workspace đi qua `ScenarioAdapter`. Khi lưu chương trình, adapter dùng `ScenarioPrograms` để tạo cây `stacks/blocks/inputs` và gửi bằng `SAVE_PROGRAM` hoặc `VALIDATE_PROGRAM` với bản nháp. Runtime dùng cùng bộ biên dịch cây như `SYNC_CONFIG`. Giao thức vẫn giữ `STUDIO_REQUEST` cho lệnh danh mục và trình chỉnh sửa cũ.
+Lệnh workspace đi qua `ScenarioAdapter`. Khi lưu chương trình, adapter dùng `ScenarioPrograms` để tạo cây `stacks/blocks/inputs` và gửi bằng `SAVE_PROGRAM` hoặc `VALIDATE_PROGRAM` với bản nháp. Runtime dùng cùng bộ biên dịch cây như `SYNC_CONFIG`.
 
 Workspace nhận `EVENT_BLOCK_ACTIVE`, `EVENT_TX_UPDATE` và `EVENT_RUN_STATE`. Sự kiện được lọc theo run ID, revision và số thứ tự. Thẻ luật và thẻ Transmit sáng viền khi hoạt động. Di chuột lên Transmit để xem payload. Program editor dùng chung trạng thái để làm sáng khối đang chạy. Khi tạm ngưng, viền chuyển sang trạng thái mờ. Khi dừng hoặc mất kết nối, workspace xóa trạng thái runtime.
 
@@ -76,7 +88,7 @@ Workspace có khe boolean và tọa độ riêng. Trong nhóm, kéo Transmit và
 
 `TEST_BLOCK` là lệnh Studio mở rộng, nhận `kind` (step, transmit, condition, action), `row`, `target` cho điều kiện và cây `program` tùy chọn cho Action. Chạy thử yêu cầu macro dừng và đã khóa HWND. Thao tác mặc định xem trước. Tùy chọn thực thi riêng dùng `execute:true` cho Click/Swipe. Cả hai trả ACK `TEST_RESULT` kèm thông báo, gồm văn bản OCR thực đọc khi có dữ liệu. Lỗi nhận diện lúc chạy phát `EVENT_RECOGNITION_DIAGNOSTIC` để thẻ hiện viền đỏ và nguyên nhân. Detail rỗng xóa lỗi cũ.
 
-Studio đang chạy qua `PipeServerManager` và `StudioBridgeTransport` với JSON Lines, heartbeat hai chiều và Windows Job Object. Tệp `Wolvesville.Studio.json` dùng [schema lưu trữ đang triển khai](studio-storage.schema.json), lưu program thành cây stack, block, nhánh và toán hạng. Studio đọc được snapshot `studio-compat-1` cũ và ghi định dạng `studio-compat-2` khi lưu. `SYNC_CONFIG` chuyển cây này qua pipe để AHK kiểm tra và biên dịch vào RAM. `READ_CONFIG` xuất dạng nội bộ của engine để tiếp tục hỗ trợ trình chỉnh sửa hiện có. `STUDIO_REQUEST` mang các hàng của giao diện dưới dạng mảng JSON. Schema kịch bản v1 bên dưới vẫn là đích cho mô hình tham chiếu chung giữa Studio và runtime.
+Studio đang chạy qua `PipeServerManager` và `StudioBridgeTransport` với JSON Lines, heartbeat hai chiều và Windows Job Object. Tệp `Wolvesville.Studio.json` dùng [schema lưu trữ đang triển khai](studio-storage.schema.json), lưu program thành cây stack, block, nhánh và toán hạng. Studio đọc được snapshot `studio-compat-1` cũ và ghi định dạng `studio-compat-2` khi lưu. `SYNC_CONFIG` chuyển cây này qua pipe để AHK kiểm tra và biên dịch vào RAM. `READ_CONFIG` xuất dạng nội bộ của engine để tiếp tục hỗ trợ trình chỉnh sửa hiện có. `GET_AUTHORING_VIEW / EDIT_AUTHORING_ITEM` dùng object JSON có tên trường để truy vấn hoặc sửa cấu hình biên tập. Schema kịch bản v1 bên dưới vẫn là đích cho mô hình tham chiếu chung giữa Studio và runtime.
 
 Lần mở đầu tiên nhập hai INI cũ. Những lần mở sau đọc JSON từ phía WPF. AHK chạy qua Studio không ghi hai INI đó. `StudioSettings.ini` lưu kích thước và trạng thái phóng to cửa sổ. Khi đang chạy hoặc tạm ngưng, mở một workspace đã gắn với luật và dùng **Lưu bản nháp**. Studio xác thực block qua pipe, ghi revision vào đĩa, rồi đồng bộ sau khi dừng. Các màn hình chỉnh sửa khác vẫn dùng trạng thái idle. ID luật và block đã lưu giữ nguyên khi đổi thứ tự. ID của một stack hiện theo ID khối đứng đầu.
 

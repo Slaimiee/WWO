@@ -17,6 +17,7 @@ class StudioBridgeTransport {
         this.sequence := 0
         this.runId := ""
         this.signalStates := Map()
+        this.groupStates := Map()
         this.diagnostics := Map()
         this.recorder := WolvesvilleRecorder(this)
         this.lastPing := A_TickCount
@@ -182,7 +183,7 @@ class StudioBridgeTransport {
                 if this.macro.IsBusy()
                     throw Error("Dùng Lưu bản nháp khi macro đang chạy.")
                 this.StoreProgram(this.CompileProgramTree(body["program"]), body["target"])
-                return this.RowsReply(this.View("program"))
+                return this.AuthoringView(this.View("program"))
             case "SYNC_CONFIG":
                 if this.macro.IsBusy()
                     throw Error("Cần dừng macro trước khi nạp cấu hình.")
@@ -212,11 +213,12 @@ class StudioBridgeTransport {
                 this.macro.setup.Refresh()
                 this.macro.library.Refresh()
                 return {type: "SYNCED", revision: revision, apply: "immediate"}
-            case "STUDIO_REQUEST":
-                request := ""
-                for row in body["rows"]
-                    request .= this.Record(row*)
-                return this.RowsReply(this.Request(RTrim(request, Chr(10))))
+            case "GET_AUTHORING_VIEW":
+                page := body["page"]
+                return this.AuthoringView(this.AuthoringCommand(page = "state" ? "state" : "view", page))
+            case "EDIT_AUTHORING_ITEM":
+                return this.AuthoringView(this.AuthoringCommand("do", body["page"], body["action"],
+                    body["index"], body["fields"], body["target"]))
             case "CMD_START":
                 if !this.revision || body["revision"] != this.revision
                     throw Error("Cấu hình chưa được đồng bộ.")
@@ -336,11 +338,16 @@ class StudioBridgeTransport {
             (detail ? " " detail : "") (text ? " OCR đọc: " SubStr(text, 1, 600) : "")}
     }
 
-    RowsReply(response) {
-        records := []
-        for line in StrSplit(RTrim(response, Chr(10)), Chr(10))
-            records.Push(this.Split(line))
-        return {type: "STUDIO_ROWS", rows: records}
+    AuthoringView(response) {
+        sections := Map()
+        for line in StrSplit(RTrim(response, Chr(10)), Chr(10)) {
+            record := WolvesvilleJson.Parse(line)
+            kind := record.RemoveAt(1)
+            if !sections.Has(kind)
+                sections[kind] := []
+            sections[kind].Push(record)
+        }
+        return {type: "AUTHORING_VIEW", sections: sections}
     }
 
     NativeConfig(document) {
@@ -448,6 +455,7 @@ class StudioBridgeTransport {
                 this.Publish("EVENT_RUN_STATE", {state: "idle", reason: "stopped"})
             this.runId := ""
             this.signalStates.Clear()
+            this.groupStates.Clear()
             this.diagnostics.Clear()
             return
         }
@@ -459,6 +467,13 @@ class StudioBridgeTransport {
             reason := this.macro.state = "paused" ? "paused" : this.lastState = "paused" ? "resumed" : "started"
             this.Publish("EVENT_RUN_STATE", {state: this.macro.state, reason: reason})
             this.lastState := this.macro.state
+        }
+        for group in this.rules.actions.groups {
+            active := this.rules.actions.IsActive(group.name)
+            if !this.groupStates.Has(group.name) || this.groupStates[group.name] != active {
+                this.groupStates[group.name] := active
+                this.Publish("EVENT_GROUP_UPDATE", {name: group.name, active: WolvesvilleJson.Bool(active)})
+            }
         }
         for name, signal in this.rules.actions.live {
             payload := signal.HasOwnProp("payload") ? signal.payload

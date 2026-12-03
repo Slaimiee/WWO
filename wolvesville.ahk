@@ -5,7 +5,7 @@
 #Include %A_LineFile%\..\wolvesville-ocr.ahk
 #Include %A_LineFile%\..\wolvesville-actions.ahk
 #Include %A_LineFile%\..\wolvesville-setup.ahk
-#Include %A_LineFile%\..\wolvesville-ui.ahk
+#Include %A_LineFile%\..\wolvesville-authoring-state.ahk
 #Include %A_LineFile%\..\wolvesville-transmit.ahk
 #Include %A_LineFile%\..\wolvesville-program.ahk
 #Include %A_LineFile%\..\wolvesville-expressions.ahk
@@ -52,7 +52,7 @@ class WolvesvilleWindows {
         this.bound := 0
         this.hidden := 0
 
-        this.gui := Gui(, "Macro Wolvesville")
+        this.gui := WolvesvilleWorkerState()
         this.gui.SetFont("s10", "Segoe UI")
         this.tabs := this.gui.AddTab3("x14 y14 w812 h582", ["Điều khiển", "Vùng và ảnh", "Set up", "Quản lý nhóm", "Điều kiện"])
         this.tabs.UseTab(1)
@@ -353,8 +353,7 @@ class WolvesvilleMacro {
     }
 
     IsOwnWindow(hwnd) {
-        return hwnd = this.manager.gui.Hwnd
-            || (this.capture && hwnd = this.capture.overlay.Hwnd)
+        return this.capture && hwnd = this.capture.overlay.Hwnd
     }
 
     IsBusy() {

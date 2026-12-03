@@ -257,7 +257,6 @@
             "Dán mẫu FindText v2 và chọn vùng nhận diện."]
         this.hint.Text := hints[this.kind.Value]
         hint := this.IsImageCondition(this.kind.Value) ? "Ví dụ abc.png • bỏ trống để tự đặt tên" : hints[this.kind.Value]
-        DllCall("SendMessageW", "Ptr", this.conditionValue.Hwnd, "UInt", 0x1501, "Ptr", 1, "WStr", hint, "Ptr")
         this.RefreshPickers()
     }
 

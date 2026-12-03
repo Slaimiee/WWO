@@ -122,13 +122,11 @@ internal sealed class PipeServerManager : IDisposable
             await PersistConfigAsync(JsonSerializer.SerializeToElement(scenario), timeout.Token);
             draftPending = true;
             pendingPrograms.Add(command[1]);
-            return WithDraft(ReadRows(await SendAsync("STUDIO_REQUEST",
-                new { rows = new[] { new[] { "do", "program", "inspect", "0" } } }, timeout.Token)));
+            return WithDraft(await RequestViewAsync([["do", "program", "inspect", "0"]], timeout.Token));
         }
         if (draftPending && command[0] == "do" && command[1] != "control")
         {
-            var current = ReadRows(await SendAsync("STUDIO_REQUEST",
-                new { rows = new[] { new[] { "state" } } }, timeout.Token));
+            var current = await RequestViewAsync([["state"]], timeout.Token);
             var runtime = current.First(row => row[0] == "state");
             if (runtime[1] == "idle" && runtime[2] == "0")
                 await ApplyDraftAsync(timeout.Token);
@@ -154,7 +152,7 @@ internal sealed class PipeServerManager : IDisposable
         var reply = command is ["do", "program", "save", var target]
             ? ReadRows(await SendAsync("SAVE_PROGRAM", new { target = int.Parse(target, System.Globalization.CultureInfo.InvariantCulture),
                 program = request.Program!.Value }, timeout.Token))
-            : ReadRows(await SendAsync("STUDIO_REQUEST", ScenarioAdapter.WorkspaceBody(rows), timeout.Token));
+            : await RequestViewAsync(rows, timeout.Token);
         var state = reply.FirstOrDefault(row => row[0] == "state");
         if (state is { Length: > 2 })
             paused = state[1] == "paused";
@@ -163,7 +161,7 @@ internal sealed class PipeServerManager : IDisposable
         {
             await ApplyDraftAsync(timeout.Token);
             if (command[0] == "view")
-                reply = ReadRows(await SendAsync("STUDIO_REQUEST", ScenarioAdapter.WorkspaceBody(rows), timeout.Token));
+                reply = await RequestViewAsync(rows, timeout.Token);
         }
         else if (!draftPending && state is { Length: > 2 } && state[1] == "idle"
             && ((command[0] == "do" && command[1] != "control" && !capturing) || (capturePending && !capturing)))
@@ -256,8 +254,23 @@ internal sealed class PipeServerManager : IDisposable
         finally { File.Delete(temporary); }
     }
 
-    private static List<string[]> ReadRows(JsonElement body) =>
-        body.GetProperty("rows").Deserialize<List<string[]>>() ?? throw new IOException("Phản hồi Studio trống.");
+    private async Task<List<string[]>> RequestViewAsync(string[][] rows, CancellationToken token)
+    {
+        var command = rows[0];
+        if (command[0] is "state" or "view")
+            return ReadRows(await SendAsync("GET_AUTHORING_VIEW", new { page = command[0] == "state" ? "state" : command[1] }, token));
+        var fields = rows.Skip(1).Where(row => row[0] != "target" || command[1] != "blocks")
+            .ToDictionary(row => row[0], row => row[1]);
+        var target = command[1] == "blocks" && rows.Length > 1 ? rows[1][1] : "";
+        return ReadRows(await SendAsync("EDIT_AUTHORING_ITEM", new { page = command[1], action = command[2],
+            index = int.Parse(command[3], System.Globalization.CultureInfo.InvariantCulture), target, fields }, token));
+    }
+
+    private static List<string[]> ReadRows(JsonElement body) => body.GetProperty("sections").EnumerateObject()
+        .OrderBy(section => section.Name == "page" ? 0 : section.Name == "state" ? 1 : 2)
+        .SelectMany(section => section.Value.EnumerateArray()
+            .Select(row => new[] { section.Name }.Concat(row.EnumerateArray().Select(cell => cell.GetString()!)).ToArray()))
+        .ToList();
 
     public async Task<JsonElement> SendAsync(string type, object body, CancellationToken cancellationToken)
     {
@@ -356,7 +369,7 @@ internal sealed class PipeServerManager : IDisposable
                 }
                 break;
             case "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or "EVENT_RECOGNITION_DIAGNOSTIC"
-                or "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED":
+                or "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED" or "EVENT_GROUP_UPDATE":
                 EventReceived?.Invoke(message.Clone());
                 break;
         }

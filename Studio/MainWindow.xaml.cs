@@ -30,18 +30,22 @@ public partial class MainWindow : Window
     private Action<int, int>? pointPicked;
     private bool running;
     private bool closing;
+    private string activeTab = "connect";
+    private StackPanel? inspectorHost;
+    private WrapPanel? monitorIndicators;
+    private ListBox? monitorLogView;
+    private readonly System.Collections.ObjectModel.ObservableCollection<string> monitorEntries = [];
+    private string? lastRuntimeNote;
+    private string? lastPhaseNote;
     private TextBlock? boundStatus;
     private TextBlock? macroStatus;
     private TextBlock? liveStatus;
 
     private static readonly (string Key, string Title, string Description)[] Pages =
     [
-        ("control", "Điều khiển", "Chọn cửa sổ Wolvesville, kiểm tra khóa HWND và điều khiển phiên chạy."),
-        ("library", "Vùng và ảnh", "Vẽ vùng nhận diện, quản lý ảnh mẫu và quét thử trên cửa sổ đã khóa."),
-        ("setup", "Set up", "Sắp xếp các bước vào phòng, bắt đầu trận và quay lại phòng."),
-        ("groups", "Quản lý nhóm", "Tổ chức nhóm cha–con và định tuyến tín hiệu Transmit / Receive."),
-        ("rules", "Điều kiện", "Xếp ưu tiên luật, ghép điều kiện và chọn hành động."),
-        ("blocks", "Khối macro", "Xem và chỉnh sửa luồng macro bằng các khối liên kết với cấu hình hiện có.")
+        ("connect", "Kết nối & Thu mẫu", "Khóa cửa sổ, ghi thao tác và quản lý vùng nhận diện."),
+        ("design", "Thiết kế Kịch bản", "Chọn linh kiện, ghép khối và chỉnh thuộc tính trên cùng một màn hình."),
+        ("monitor", "Chạy & Giám sát", "Điều khiển phiên, theo dõi tín hiệu và xem nhật ký.")
     ];
 
     public MainWindow()
@@ -53,8 +57,9 @@ public partial class MainWindow : Window
             RestoreStudioSettings(settingsPath);
         foreach (var item in Pages)
         {
-            var button = new Button { Content = item.Title, Style = (Style)FindResource("NavButton") };
-            button.Click += async (_, _) => await ShowPage(item.Key);
+            var button = new Button { Content = item.Title, Style = (Style)FindResource("NavButton"),
+                Margin = new Thickness(0, 0, 5, 4), Padding = new Thickness(9, 4, 9, 4) };
+            button.Click += async (_, _) => await SelectMainTab(item.Key);
             navigation.Add(item.Key, button);
             Navigation.Children.Add(button);
         }
@@ -94,7 +99,7 @@ public partial class MainWindow : Window
         };
         heartbeat.Tick += async (_, _) =>
         {
-            if (!recording && !reviewingRecording && (running || restoringCapture || page == "control"))
+            if (!recording && !reviewingRecording && (running || restoringCapture || activeTab != "design"))
                 await Exchange([["state"]], render: false);
         };
         Closed += (_, _) =>
@@ -152,14 +157,32 @@ public partial class MainWindow : Window
         catch (UnauthorizedAccessException) { }
     }
 
-    private Task ShowPage(string name) => Exchange([["view", name]]);
+    private Task SelectMainTab(string tab)
+    {
+        activeTab = tab;
+        return ShowPage(tab == "design" ? "blocks" : "control");
+    }
+
+    private Task ShowPage(string name)
+    {
+        if (name == "library")
+        {
+            activeTab = "connect";
+            name = "control";
+        }
+        else if (name is "blocks" or "groups" or "rules" or "setup" or "program")
+            activeTab = "design";
+        return Exchange([["view", name]]);
+    }
 
     private Task Exchange(ScenarioAdapter.Request request) => Exchange(request.Rows, program: request.Program);
 
     private Task Command(string action, string? list = null, int? row = null, bool hide = false)
     {
         var index = row ?? (list is not null ? lists[list].SelectedIndex + 1 : 0);
-        List<string[]> request = [["do", page, action, index.ToString(CultureInfo.InvariantCulture)]];
+        var destination = page == "control" && (action is "capture" or "draw" or "test" or "deleteImage" or "deleteRegion")
+            ? "library" : page;
+        List<string[]> request = [["do", destination, action, index.ToString(CultureInfo.InvariantCulture)]];
         request.AddRange(inputs.Select(pair => new[] { pair.Key, pair.Value() }));
         if (hide || action is "start" or "pause" or "restore" or "offscreen" or "bottom")
             connection?.GrantForeground();
@@ -210,6 +233,7 @@ public partial class MainWindow : Window
                 heartbeat.Stop();
             }
             RestoreWindow();
+            startAfterCapture = false;
         }
         finally
         {
@@ -228,7 +252,7 @@ public partial class MainWindow : Window
             "running" => "Đang chạy", "paused" => "Tạm ngưng", _ => "Đã kết nối AHK"
         };
         foreach (var item in navigation)
-            item.Value.IsEnabled = item.Key == "control" || (!capturing && (item.Key == "blocks" || !running));
+            item.Value.IsEnabled = !capturing;
         StatusLine.Text = page == "control" ? state[6] : "";
         if (boundStatus is not null)
             boundStatus.Text = state[5];
@@ -236,6 +260,7 @@ public partial class MainWindow : Window
             macroStatus.Text = state[3];
         if (liveStatus is not null)
             liveStatus.Text = state[4];
+        UpdateMonitor(state);
         foreach (var (key, index) in new[] { ("start", 7), ("pause", 8), ("stop", 9), ("bind", 10), ("unlock", 11),
             ("offscreen", 12), ("bottom", 12), ("restore", 13) })
             if (controls.TryGetValue(key, out var button))
@@ -244,6 +269,8 @@ public partial class MainWindow : Window
             pause.Content = state[1] == "paused" ? "Tiếp tục" : "Tạm ngưng";
         if (restoringCapture && !capturing)
         {
+            var resume = startAfterCapture && state.Length > 16 && state[16] == "1";
+            startAfterCapture = false;
             ShowNotice(state[14]);
             RestoreWindow();
             var picked = pointPicked;
@@ -255,14 +282,28 @@ public partial class MainWindow : Window
                     && int.TryParse(point[1], CultureInfo.InvariantCulture, out var y))
                     picked(x, y);
             }
-            if (page is "library" or "blocks")
+            if (page is "control" or "library" or "blocks" or "step" or "transmit" or "rule" or "condition")
             {
                 var capturePage = page;
                 var captureNote = state[14];
+                var inspector = records.FirstOrDefault(row => row[0] == "inspector");
                 _ = Dispatcher.InvokeAsync(async () =>
                 {
-                    await ShowPage(capturePage);
-                    ShowNotice(captureNote);
+                    if (resume && activeTab == "monitor")
+                        await StartMonitoredRun();
+                    else
+                    {
+                        if (inspector is not null && inspector[2] != "0" && capturePage is "step" or "transmit" or "rule" or "condition")
+                        {
+                            var action = capturePage switch { "step" => "editStep", "transmit" => "editTransmit",
+                                "condition" => "editCondition", _ => "editRule" };
+                            await BlockCommand(action, int.Parse(inspector[2], CultureInfo.InvariantCulture),
+                                int.Parse(inspector[3], CultureInfo.InvariantCulture));
+                        }
+                        else
+                            await ShowPage(capturePage);
+                        ShowNotice(captureNote);
+                    }
                 }, DispatcherPriority.Background);
             }
         }
@@ -282,20 +323,19 @@ public partial class MainWindow : Window
         var header = records.First(row => row[0] == "page");
         var earlierPage = page;
         page = header[1];
+        if (page == "library")
+            activeTab = "connect";
+        else if (page != "control")
+            activeTab = "design";
         var editingProgram = page == "program";
-        ShellNavWidth.Width = new GridLength(editingProgram ? 0 : 210);
-        ShellNavigation.Visibility = editingProgram ? Visibility.Collapsed : Visibility.Visible;
         PageScroll.Visibility = editingProgram ? Visibility.Collapsed : Visibility.Visible;
         ProgramPane.Visibility = editingProgram ? Visibility.Visible : Visibility.Collapsed;
         ProgramPane.Children.Clear();
         renderedBlocks.Clear();
         actionHighlightKeys.Clear();
         runtimeTiles.Clear();
-        var activePage = page switch { "step" => "setup", "transmit" => "groups", "rule" or "condition" => "rules",
-            "program" => "blocks", _ => page };
-        var definition = Pages.First(item => item.Key == activePage);
-        Heading.Text = page switch { "step" => "Chỉnh sửa bước", "transmit" => "Transmit", "rule" => "Chỉnh sửa luật",
-            "condition" => "Điều kiện của luật", "program" => "Ghép khối", _ => definition.Title };
+        var definition = Pages.First(item => item.Key == activeTab);
+        Heading.Text = definition.Title;
         Description.Text = page switch
         {
             "transmit" => "Nhận diện rồi phát tín hiệu và kết quả cho nhóm có Receive tương ứng.",
@@ -305,29 +345,37 @@ public partial class MainWindow : Window
         };
         foreach (var item in navigation)
         {
-            item.Value.Background = Brush(item.Key == activePage ? "AccentSoft" : "Card");
-            item.Value.Foreground = Brush(item.Key == activePage ? "Accent" : "Ink");
+            item.Value.Background = Brush(item.Key == activeTab ? "AccentSoft" : "Card");
+            item.Value.Foreground = Brush(item.Key == activeTab ? "Accent" : "Ink");
         }
-        ShowNotice(page == "rules" ? "" : header[2]);
+        ShowNotice(page is "rules" or "control" ? "" : header[2]);
         ContentPane.Children.Clear();
         inputs.Clear();
         setInput.Clear();
         lists.Clear();
         controls.Clear();
+        inspectorHost = null;
+        monitorIndicators = null;
+        monitorLogView = null;
+        runChecklist = null;
         boundStatus = macroStatus = liveStatus = null;
         if (page != earlierPage)
             PageScroll.ScrollToTop();
         switch (page)
         {
             case "control":
+                if (activeTab == "monitor")
+                {
+                    RenderMonitor();
+                    break;
+                }
                 var target = Card("Cửa sổ mục tiêu");
                 target.Children.Add(Table("windows", 200, "bind"));
                 target.Children.Add(Buttons(("refresh", "Quét lại"), ("bind", "Khóa HWND"), ("unlock", "Bỏ khóa")));
                 boundStatus = Caption();
                 target.Children.Add(boundStatus);
                 var session = PairedCards();
-                var run = Card("Phiên chạy", session, 0);
-                run.Children.Add(Buttons(("start", "Bắt đầu"), ("pause", "Tạm ngưng"), ("stop", "Kết thúc")));
+                var run = Card("Ghi thao tác", session, 0);
                 run.Children.Add(BlockButton("Ghi thao tác", StartRecordingAsync));
                 run.Children.Add(BlockButton("Dừng ghi · F10", StopRecordingAsync));
                 run.Children.Add(TourMenuButton());
@@ -336,13 +384,9 @@ public partial class MainWindow : Window
                     blockSection = "flow";
                     return ShowPage("blocks");
                 }));
-                macroStatus = Caption();
-                liveStatus = Caption();
-                run.Children.Add(macroStatus);
-                run.Children.Add(liveStatus);
                 var visibility = Card("Hiển thị cửa sổ", session, 2);
                 visibility.Children.Add(Buttons(("offscreen", "Đẩy khỏi màn hình"), ("bottom", "Đưa xuống đáy"), ("restore", "Khôi phục")));
-                break;
+                goto case "library";
             case "library":
                 var assets = PairedCards();
                 var images = Card("Ảnh trong Resources", assets, 0);
@@ -360,15 +404,18 @@ public partial class MainWindow : Window
                 areas.Children.Add(Buttons(("draw", "Vẽ vùng"), ("deleteRegion", "Xóa vùng")));
                 break;
             case "setup":
+                RenderBlocks(withInspector: true);
                 var steps = Card("Bước ngoài trận");
                 steps.Children.Add(Table("steps", 298, "edit"));
                 steps.Children.Add(Buttons(("new", "+ Bước"), ("edit", "Sửa bước"), ("delete", "Xóa bước"), ("up", "Lên"), ("down", "Xuống")));
                 break;
             case "step":
+                RenderBlocks(withInspector: true);
                 FormCard("Thông tin bước", "name", "stage", "group", "source", "file", "region", "pattern", "wait");
-                ContentPane.Children.Add(Buttons(("save", "Lưu bước"), ("back", "Quay lại")));
+                inspectorHost!.Children.Add(Buttons(("save", "Lưu bước"), ("back", "Quay lại")));
                 break;
             case "groups":
+                RenderBlocks(withInspector: true);
                 var groups = Card("Nhóm và nhóm con");
                 groups.Children.Add(Table("groups", 172, choose: true));
                 var group = FormCard("Nhóm đang chỉnh sửa", "name", "parent", "enabled", "mode", "receive");
@@ -378,26 +425,46 @@ public partial class MainWindow : Window
                 scan.Children.Add(Buttons(("settings", "Lưu thiết lập")));
                 break;
             case "transmit":
+                RenderBlocks(withInspector: true);
                 var transmit = Card("Tín hiệu đã tạo");
                 transmit.Children.Add(Table("transmits", 178, choose: true));
-                var signal = FormCard("Nguồn tín hiệu", "name", "owner", "source", "region", "value", "mode", "stop", "payload");
+                var signal = Card("Phát tín hiệu");
+                signal.Children.Add(Field("name", showLabel: false));
+                signal.Children.Add(EmptyBlocks("khi cửa sổ"));
+                signal.Children.Add(Field("source", showLabel: false));
+                signal.Children.Add(Field("value", showLabel: false));
+                signal.Children.Add(EmptyBlocks("tại vùng"));
+                signal.Children.Add(Field("region", showLabel: false));
+                signal.Children.Add(EmptyBlocks("và phát theo cách"));
+                signal.Children.Add(Field("mode", showLabel: false));
+                signal.Children.Add(EmptyBlocks("giữ đến khi có tín hiệu"));
+                signal.Children.Add(Field("stop", showLabel: false));
+                var advanced = new Expander { Header = "Nhóm phát và dữ liệu gửi kèm" };
+                var fields = new StackPanel();
+                fields.Children.Add(Field("owner"));
+                fields.Children.Add(Field("payload"));
+                advanced.Content = fields;
+                signal.Children.Add(advanced);
                 signal.Children.Add(Buttons(("new", "+ Transmit"), ("save", "Lưu Transmit"), ("delete", "Xóa"), ("back", "Về nhóm")));
                 break;
             case "rules":
+                RenderBlocks(withInspector: true);
                 var rules = Card("Luật theo thứ tự ưu tiên");
                 rules.Children.Add(Table("rules", 315, "edit"));
                 rules.Children.Add(Buttons(("new", "+ Luật"), ("edit", "Sửa luật"), ("delete", "Xóa luật"), ("up", "Lên"), ("down", "Xuống")));
                 break;
             case "rule":
+                RenderBlocks(withInspector: true);
                 FormCard("Hành động của luật", "name", "group", "action", "target", "after", "mode", "enabled", "once", "skill", "opening", "exclude");
                 var conditions = Card("Các điều kiện");
                 conditions.Children.Add(Table("conditions", 175, "editCondition"));
                 conditions.Children.Add(Buttons(("newCondition", "+ Điều kiện"), ("editCondition", "Sửa"), ("deleteCondition", "Xóa")));
-                ContentPane.Children.Add(Buttons(("save", "Lưu luật"), ("back", "Quay lại")));
+                inspectorHost!.Children.Add(Buttons(("save", "Lưu luật"), ("back", "Quay lại")));
                 break;
             case "condition":
+                RenderBlocks(withInspector: true);
                 FormCard("Nhận diện", "kind", "region", "value", "gate", "enabled");
-                ContentPane.Children.Add(Buttons(("save", "Lưu điều kiện"), ("back", "Quay lại")));
+                inspectorHost!.Children.Add(Buttons(("save", "Lưu điều kiện"), ("back", "Quay lại")));
                 break;
             case "blocks":
                 RenderBlocks();
@@ -406,6 +473,36 @@ public partial class MainWindow : Window
                 RenderProgram();
                 break;
         }
+        AddInspectorTools();
+    }
+
+    private void AddInspectorTools()
+    {
+        var target = records.FirstOrDefault(row => row[0] == "inspector");
+        if (inspectorHost is null || target is null || target[2] == "0"
+            || (target[1] == "condition" && target[3] == "0"))
+            return;
+        var row = int.Parse(target[2], CultureInfo.InvariantCulture);
+        var condition = int.Parse(target[3], CultureInfo.InvariantCulture);
+        var tools = new WrapPanel();
+        var picker = target[1] switch
+        {
+            "step" => "pickStep",
+            "transmit" => "pickTransmit",
+            "action" when records.Any(record => record[0] == "blockRule" && record[1] == target[2]
+                && record[5] == "Bấm ô" && record[6] != "auto") => "pickRule",
+            "condition" when records.Any(record => record[0] == "blockCondition" && record[1] == target[2]
+                && record[2] == target[3] && !record[4].EndsWith('*') && record[8] is "1" or "2" or "3" or "4" or "5" or "10" or "11") => "pickCondition",
+            _ => null
+        };
+        if (picker is not null)
+            tools.Children.Add(TargetButton(() =>
+            {
+                connection?.GrantForeground();
+                return Exchange(ScenarioAdapter.WorkspaceCommand(picker, row, condition).Rows, render: false, hide: true);
+            }));
+        tools.Children.Add(BlockButton("▶ Chạy thử khối", () => ProbeBlock(target[1], row, condition)));
+        inspectorHost.Children.Insert(1, tools);
     }
 
     private StackPanel Card(string title, Grid? host = null, int column = 0)
@@ -415,7 +512,7 @@ public partial class MainWindow : Window
         var card = new Border { Child = body, Background = Brush("Card"), BorderBrush = Brush("Border"),
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(16), Margin = new Thickness(0, 0, 0, 14) };
         if (host is null)
-            ContentPane.Children.Add(card);
+            (inspectorHost ?? ContentPane).Children.Add(card);
         else
         {
             Grid.SetColumn(card, column);
@@ -437,16 +534,24 @@ public partial class MainWindow : Window
     private StackPanel FormCard(string title, params string[] fields)
     {
         var body = Card(title);
-        var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
-        foreach (var field in fields.Where(field => field != "receive"))
-            grid.Children.Add(Field(field));
-        body.Children.Add(grid);
+        if (inspectorHost is not null)
+        {
+            foreach (var field in fields.Where(field => field != "receive"))
+                body.Children.Add(Field(field));
+        }
+        else
+        {
+            var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
+            foreach (var field in fields.Where(field => field != "receive"))
+                grid.Children.Add(Field(field));
+            body.Children.Add(grid);
+        }
         if (fields.Contains("receive"))
             body.Children.Add(Field("receive"));
         return body;
     }
 
-    private FrameworkElement Field(string id)
+    private FrameworkElement Field(string id, bool showLabel = true)
     {
         var record = records.First(row => row[0] == "field" && row[1] == id);
         var field = new StackPanel { Margin = new Thickness(0, 4, 12, 9) };
@@ -468,7 +573,9 @@ public partial class MainWindow : Window
             field.Children.Add(check);
             return field;
         }
-        field.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 5) });
+        if (showLabel)
+            field.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 5) });
         var options = records.FirstOrDefault(row => row[0] == "options" && row[1] == id)?.Skip(2).ToArray() ?? [];
         switch (record[2])
         {
@@ -618,7 +725,13 @@ public partial class MainWindow : Window
                 button.Style = (Style)FindResource("PrimaryButton");
             if (action.StartsWith("delete", StringComparison.Ordinal))
                 button.Foreground = Brush("Danger");
-            button.Click += async (_, _) => await Command(action, ButtonList(action), hide: action is "capture" or "draw" or "test");
+            button.Click += async (_, _) =>
+            {
+                if (action == "start")
+                    await StartMonitoredRun();
+                else
+                    await Command(action, ButtonList(action), hide: action is "capture" or "draw" or "test");
+            };
             controls[action] = button;
             panel.Children.Add(button);
         }
@@ -628,8 +741,8 @@ public partial class MainWindow : Window
     private string? ButtonList(string action) => (page, action) switch
     {
         ("control", "bind") => "windows",
-        ("library", "deleteImage") => "images",
-        ("library", "deleteRegion") => "regions",
+        ("library" or "control", "deleteImage") => "images",
+        ("library" or "control", "deleteRegion") => "regions",
         ("setup", "edit" or "delete" or "up" or "down") => "steps",
         ("rules", "edit" or "delete" or "up" or "down") => "rules",
         ("rule", "editCondition" or "deleteCondition") => "conditions",

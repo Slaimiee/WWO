@@ -1,4 +1,104 @@
-﻿class WolvesvillePane {
+﻿class WolvesvilleWorkerState {
+    AddTab3(options, values) => WorkerField("choice", values, 1)
+    AddListView(options, columns) => WorkerField("table", [])
+    AddListBox(options, items) => WorkerField("choice", items)
+    AddDropDownList(options, items) => WorkerField("choice", items, InStr(options, "Choose1") ? 1 : 0)
+    AddComboBox(options, items) => WorkerField("combo", items)
+    AddEdit(options, value := "") => WorkerField("value", [], value)
+    AddText(options, text := "") => WorkerField("value", [], text)
+    AddCheckbox(options, text := "") => WorkerField("value", [])
+    AddButton(options, text := "") => WorkerField("value", [], text)
+    SetFont(*) => 0
+    OnEvent(*) => 0
+    Show(*) => 0
+    Hide(*) => 0
+}
+
+class WorkerField {
+    __New(kind, items, value := 0) {
+        this.kind := kind
+        this.items := items.Clone()
+        this.Value := value
+        this.textValue := ""
+        this.Enabled := true
+        this.Visible := true
+        this.checked := Map()
+    }
+
+    Text {
+        get {
+            if this.kind = "combo"
+                return this.textValue
+            if this.kind = "choice"
+                return this.items.Has(this.Value) ? this.items[this.Value] : ""
+            return this.Value
+        }
+        set {
+            if this.kind = "combo"
+                this.textValue := value
+            else
+                this.Value := value
+        }
+    }
+
+    Add(options, cells*) {
+        if this.kind = "table" {
+            this.items.Push(cells)
+            if InStr(options, "Check")
+                this.checked[this.items.Length] := true
+        } else
+            for item in options
+                this.items.Push(item)
+        return this.items.Length
+    }
+
+    Delete() {
+        this.items := []
+        this.checked.Clear()
+        this.Value := 0
+    }
+
+    Choose(index) {
+        this.Value := this.items.Has(index) ? index : 0
+        if this.kind = "combo"
+            this.textValue := this.Value ? this.items[index] : ""
+    }
+
+    Modify(index, options) {
+        if InStr(options, "-Check") {
+            if index
+                this.checked.Delete(index)
+            else
+                this.checked.Clear()
+        } else if InStr(options, "Check") && this.items.Has(index)
+            this.checked[index] := true
+        if InStr(options, "-Select")
+            this.Value := 0
+        else if InStr(options, "Select") && this.items.Has(index)
+            this.Value := index
+    }
+
+    GetNext(after := 0, options := "") {
+        if options = "Checked" {
+            Loop this.items.Length - after {
+                index := after + A_Index
+                if this.checked.Has(index)
+                    return index
+            }
+            return 0
+        }
+        return this.Value > after ? this.Value : 0
+    }
+
+    GetText(row, column) => this.items[row][column]
+    GetCount() => this.items.Length
+    Opt(*) => 0
+    ModifyCol(*) => 0
+    UseTab(*) => 0
+    OnEvent(*) => 0
+}
+
+class WolvesvillePane {
     __New(window) {
         this.window := window
         this.controls := []
@@ -18,15 +118,10 @@
 
 WolvesvilleEdit(panel, options, hint, value := "") {
     control := panel.AddEdit(options, value)
-    DllCall("SendMessageW", "Ptr", control.Hwnd, "UInt", 0x1501, "Ptr", 1, "WStr", hint, "Ptr")
     return control
 }
 
-WolvesvilleCue(combo, hint) {
-    field := DllCall("FindWindowExW", "Ptr", combo.Hwnd, "Ptr", 0, "WStr", "Edit", "Ptr", 0, "Ptr")
-    if field
-        DllCall("SendMessageW", "Ptr", field, "UInt", 0x1501, "Ptr", 1, "WStr", hint, "Ptr")
-}
+WolvesvilleCue(combo, hint) => 0
 
 WolvesvilleLine(panel, x, y, width) {
     panel.AddText(Format("x{} y{} w{} h2 +0x10", x, y, width))

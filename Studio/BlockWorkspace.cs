@@ -50,6 +50,7 @@ public partial class MainWindow
             {
                 activeBlocks.Clear();
                 runtimeSignals.Clear();
+                liveGroups.Clear();
                 recognitionErrors.Clear();
                 workspaceRunId = update.RunId;
                 workspaceRevision = update.Revision;
@@ -60,7 +61,12 @@ public partial class MainWindow
         {
             if (update.RunId != workspaceRunId || update.Revision != workspaceRevision)
                 return;
-            if (update.Type == "EVENT_RECOGNITION_DIAGNOSTIC")
+            if (update.Type == "EVENT_GROUP_UPDATE")
+            {
+                liveGroups[update.Key] = update.State == "active";
+                AppendMonitorEntry($"Nhóm {update.Key} · {(update.State == "active" ? "bật" : "chờ")}");
+            }
+            else if (update.Type == "EVENT_RECOGNITION_DIAGNOSTIC")
             {
                 if (string.IsNullOrEmpty(update.Detail))
                     recognitionErrors.Remove(update.Key);
@@ -69,10 +75,13 @@ public partial class MainWindow
             }
             else if (update.Type == "EVENT_TX_UPDATE")
             {
+                var alreadyActive = runtimeSignals.ContainsKey(update.Key);
                 if (update.State == "active")
                     runtimeSignals[update.Key] = update.Detail;
                 else
                     runtimeSignals.Remove(update.Key);
+                if (alreadyActive != (update.State == "active"))
+                    AppendMonitorEntry($"Tín hiệu {update.Key} · {(update.State == "active" ? "phát" : "tắt")}");
             }
             else if (update.Type == "EVENT_BLOCK_ACTIVE")
             {
@@ -99,6 +108,7 @@ public partial class MainWindow
         workspacePaused = false;
         activeBlocks.Clear();
         runtimeSignals.Clear();
+        liveGroups.Clear();
         recognitionErrors.Clear();
         RefreshWorkspaceFeedback();
     }
@@ -154,6 +164,7 @@ public partial class MainWindow
 
     private void RefreshWorkspaceFeedback()
     {
+        DrawMonitorIndicators();
         foreach (var (key, border) in renderedBlocks)
             ApplyBlockHighlight(key, border);
         foreach (var entry in runtimeTiles)
@@ -282,20 +293,36 @@ public partial class MainWindow
         tile.ContextMenu = menu;
     }
 
-    private void RenderBlocks()
+    private void RenderBlocks(bool withInspector = false)
     {
         var workspace = new Grid();
-        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(155) });
-        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(17) });
+        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(135) });
+        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         workspace.ColumnDefinitions.Add(new ColumnDefinition());
+        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.75, GridUnitType.Star), MinWidth = 172, MaxWidth = 315 });
         ContentPane.Children.Add(workspace);
         var palette = new StackPanel();
         workspace.Children.Add(palette);
-        var quick = BlockButton("+ Tạo tín hiệu từ màn hình", () =>
+        var quick = BlockButton("+ Tạo tín hiệu từ màn hình", () => Task.CompletedTask);
+        var captureChoices = new ContextMenu();
+        foreach (var (label, action) in new[] { ("Ảnh PNG", "quickImage"), ("Chữ OCR", "quickOcr") })
         {
-            blockSection = "groups";
-            return StartWorkspaceCapture("quickSignal");
-        });
+            var item = new MenuItem { Header = label };
+            item.Click += async (_, _) =>
+            {
+                blockSection = "groups";
+                await StartWorkspaceCapture(action);
+            };
+            captureChoices.Items.Add(item);
+        }
+        quick.ContextMenu = captureChoices;
+        quick.Click += (_, _) =>
+        {
+            captureChoices.PlacementTarget = quick;
+            captureChoices.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            captureChoices.IsOpen = true;
+        };
         quick.IsEnabled = !running;
         GiveHelp(quick, "+ Tạo tín hiệu từ màn hình", "Tạo cùng lúc vùng nhận diện và một Transmit.",
             "Khoanh chữ Voting rồi chọn OCR để phát tín hiệu khi chữ đó xuất hiện.");
@@ -303,7 +330,7 @@ public partial class MainWindow
         palette.Children.Add(quick);
         palette.Children.Add(new TextBlock
         {
-            Text = "Danh mục khối", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8)
+            Text = "Kho linh kiện", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8)
         });
         var blank = BlockButton("Workspace mới", () => BlockCommand("newProgram"));
         blank.Style = (Style)FindResource("PrimaryButton");
@@ -315,7 +342,7 @@ public partial class MainWindow
         var categories = new[]
         {
             ("flow", "Luồng phòng", Blue), ("groups", "Nhóm và tín hiệu", Teal),
-            ("rules", "Luật và điều kiện", Violet), ("library", "Vùng và ảnh", Amber)
+            ("rules", "Luật và điều kiện", Violet)
         };
         var selector = new List<(string Key, BlockColor Color, Button Button)>();
         foreach (var (key, title, color) in categories)
@@ -332,10 +359,47 @@ public partial class MainWindow
             palette.Children.Add(button);
             selector.Add((key, color, button));
         }
-        var dashboard = BlockButton("Đi tới Điều khiển", () => ShowPage("control"));
-        dashboard.Margin = new Thickness(0, 13, 0, 0);
-        palette.Children.Add(dashboard);
+        AddLibrary("Nhóm", "blockGroup", "editGroup");
+        AddLibrary("Tín hiệu", "blockTransmit", "editTransmit");
+        var properties = new StackPanel();
+        properties.Children.Add(new TextBlock { Text = "Thuộc tính nhanh", FontWeight = FontWeights.Bold,
+            Margin = new Thickness(0, 0, 0, 9) });
+        var frame = new Border { Child = properties, Background = Brush("Card"), Padding = new Thickness(9),
+            BorderThickness = new Thickness(1), BorderBrush = Brush("Border"), CornerRadius = new CornerRadius(8),
+            VerticalAlignment = VerticalAlignment.Top };
+        Grid.SetColumn(frame, 4);
+        workspace.Children.Add(frame);
+        if (withInspector)
+            inspectorHost = properties;
+        else
+            properties.Children.Add(new TextBlock { Text = "Chọn một thẻ trên bàn làm việc để sửa hoặc chạy thử.",
+                TextWrapping = TextWrapping.Wrap, Foreground = Brush("Muted") });
         Populate();
+
+        void AddLibrary(string label, string section, string edit)
+        {
+            var items = Blocks(section).ToArray();
+            if (items.Length == 0)
+                return;
+            palette.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 12, 0, 5) });
+            var entries = new StackPanel();
+            foreach (var item in items)
+            {
+                var button = BlockButton(item[2], async () =>
+                {
+                    blockSection = "groups";
+                    await BlockCommand(edit, Index(item));
+                });
+                button.HorizontalContentAlignment = HorizontalAlignment.Left;
+                button.ToolTip = item[2];
+                if (edit == "editTransmit")
+                    EnableSignalDrag(button, Index(item));
+                entries.Children.Add(button);
+            }
+            palette.Children.Add(new ScrollViewer { Content = entries, MaxHeight = 155,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        }
 
         void Populate()
         {
@@ -360,7 +424,7 @@ public partial class MainWindow
     private void RenderBlockFlow(Panel canvas)
     {
         var setup = BlockLane(canvas, "Cài đặt nhanh theo từng bước", Blue);
-        BlockToolbar(setup, "Khóa cửa sổ trong Điều khiển để bắt đầu.",
+        BlockToolbar(setup, "Khóa cửa sổ trong Kết nối & Thu mẫu để bắt đầu.",
             ("Nạp mẫu chuẩn Wolvesville", () =>
             {
                 if (running || MessageBox.Show(this, "Thay danh sách bước ngoài trận bằng mẫu Wolvesville gồm 5 bước?",
@@ -439,6 +503,7 @@ public partial class MainWindow
                 : "Receive mở";
             children.Children.Add(BlockTile("Cấu hình nhóm", Details(group[4] == "1" ? "Đang bật" : "Đã tắt", receive),
                 Teal, () => BlockCommand("editGroup", number)));
+            AddSignalSocket(children, number, isGroup: true);
             foreach (var row in transmits.Where(row => row[3].Equals(group[2], StringComparison.OrdinalIgnoreCase)))
                 children.Children.Add(TransmitTile(row));
             foreach (var row in rules[group[2]])
@@ -446,8 +511,8 @@ public partial class MainWindow
                 var hasProgram = row[9] != "0";
                 var tile = TrackRuntimeTile(BlockTile(row[2], Details(row[8] == "1" ? "Đang bật" : "Đã tắt", row[5],
                     hasProgram ? $"{row[9]} khối" : ""), Violet,
-                    () => BlockCommand(hasProgram ? "editProgram" : "editRule", Index(row)),
-                    verb: hasProgram ? "Ghép khối" : "Xem luật"), row.Length > 10 ? row[10] : "");
+                    () => BlockCommand("editRule", Index(row)), verb: "Xem luật"), row.Length > 10 ? row[10] : "");
+                ((StackPanel)tile.Child).Children.Add(BlockButton("Ghép khối", () => BlockCommand("editProgram", Index(row))));
                 AddSignalSocket((StackPanel)tile.Child, Index(row));
                 children.Children.Add(tile);
             }
@@ -457,38 +522,45 @@ public partial class MainWindow
 
         Border TransmitTile(string[] row)
         {
-            var tile = TrackRuntimeTile(AddBlockTools(BlockTile($"Transmit   {row[2]}",
-                Details(row[4], $"Vùng {row[6]}", row[5] switch { "1" => $"PNG {row[7]}", "3" => $"RGB {row[7]}",
-                    "4" => "FindText v2", _ => $"OCR {row[7]}" },
-                    row[8].Length > 0 ? $"Dừng khi nhận {row[8]}" : ""), Teal,
+            var match = row[5] switch { "1" => $"thấy ảnh {row[7]}", "3" => $"thấy điểm ảnh {row[7]}",
+                "4" => "thấy mẫu FindText", _ => $"đọc được chữ khớp {row[7]}" };
+            var hold = row[8].Length > 0 ? $" và giữ đến khi có tín hiệu {row[8]}" : "";
+            var tile = TrackRuntimeTile(AddBlockTools(BlockTile($"Phát tín hiệu {row[2]}",
+                $"Phát khi {match} tại vùng {row[6]}{hold}.", Teal,
                 () => BlockCommand("editTransmit", Index(row))), "pickTransmit", Index(row), probe: "transmit"), row[2], signal: true);
             var source = BlockButton("⬡ Kéo tín hiệu", () => Task.CompletedTask);
-            GiveHelp(source, "⬡ Kéo tín hiệu", "Nối Transmit vào Điều kiện của một luật.",
-                "Giữ và kéo tín hiệu Đang bỏ phiếu vào khe lục giác dưới luật.");
             source.HorizontalAlignment = HorizontalAlignment.Left;
             source.IsEnabled = !running;
-            Point? origin = null;
-            source.PreviewMouseLeftButtonDown += (_, e) => origin = e.GetPosition(source);
-            source.PreviewMouseLeftButtonUp += (_, _) => origin = null;
-            source.PreviewMouseMove += (_, e) =>
-            {
-                if (origin is not Point start || e.LeftButton != MouseButtonState.Pressed
-                    || (e.GetPosition(source) - start).Length < SystemParameters.MinimumHorizontalDragDistance)
-                    return;
-                origin = null;
-                source.ReleaseMouseCapture();
-                DragDrop.DoDragDrop(source, new DataObject(SignalDragFormat, Index(row)), DragDropEffects.Copy);
-            };
+            EnableSignalDrag(source, Index(row));
             ((StackPanel)tile.Child).Children.Add(source);
             return tile;
         }
     }
 
-    private void AddSignalSocket(Panel host, int rule)
+    private void EnableSignalDrag(Button source, int signal)
     {
+        GiveHelp(source, "⬡ Kéo tín hiệu", "Kéo tín hiệu vào khe Nhận tín hiệu của một nhóm hoặc khe Điều kiện của một luật.",
+            "Thả tín hiệu Đang bỏ phiếu vào khe Nhận tín hiệu của nhóm Trong trận.");
+        Point? origin = null;
+        source.PreviewMouseLeftButtonDown += (_, e) => origin = e.GetPosition(source);
+        source.PreviewMouseLeftButtonUp += (_, _) => origin = null;
+        source.PreviewMouseMove += (_, e) =>
+        {
+            if (running || origin is not Point start || e.LeftButton != MouseButtonState.Pressed
+                || (e.GetPosition(source) - start).Length < SystemParameters.MinimumHorizontalDragDistance)
+                return;
+            origin = null;
+            source.ReleaseMouseCapture();
+            DragDrop.DoDragDrop(source, new DataObject(SignalDragFormat, signal), DragDropEffects.Copy);
+        };
+    }
+
+    private void AddSignalSocket(Panel host, int item, bool isGroup = false)
+    {
+        var label = isGroup ? "⬡ Thả tín hiệu nhóm cần nhận" : "⬡ Thả Transmit vào Điều kiện";
         var socket = new Border { AllowDrop = true, Padding = new Thickness(6), Background = Brushes.Transparent,
-            Child = new TextBlock { Text = "⬡ Thả Transmit vào Điều kiện", Foreground = Brush("Muted") } };
-        AutomationProperties.SetName(socket, "⬡ Thả Transmit vào Điều kiện");
+            Child = new TextBlock { Text = label, Foreground = Brush("Muted"), TextWrapping = TextWrapping.Wrap } };
+        AutomationProperties.SetName(socket, label);
         GiveHelp(socket, "⬡ Khe điều kiện", "Nhận một Transmit làm điều kiện đúng/sai.",
             "Thả tín hiệu Đang bỏ phiếu để luật xét trạng thái tín hiệu đó.");
         socket.DragOver += (_, e) =>
@@ -503,7 +575,7 @@ public partial class MainWindow
         {
             socket.Background = Brushes.Transparent;
             if (!running && e.Data.GetDataPresent(SignalDragFormat, false) && e.Data.GetData(SignalDragFormat, false) is int signal)
-                await BlockCommand("attachTransmit", rule, signal);
+                await BlockCommand(isGroup ? "attachReceive" : "attachTransmit", item, signal);
             e.Handled = true;
         };
         host.Children.Add(socket);
@@ -608,7 +680,8 @@ public partial class MainWindow
         var texts = new StackPanel { Margin = new Thickness(0, 1, 8, 1), VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(new TextBlock { Text = title, Foreground = color.Ink, FontWeight = FontWeights.SemiBold, FontSize = 14 });
         if (details.Length > 0)
-            texts.Children.Add(new TextBlock { Text = details, Foreground = Brush("Muted"), Margin = new Thickness(0, 2, 0, 0) });
+            texts.Children.Add(new TextBlock { Text = details, Foreground = Brush("Muted"), TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0) });
         Grid.SetColumn(texts, 1);
         body.Children.Add(texts);
         var button = BlockButton(verb, edit);
@@ -619,6 +692,12 @@ public partial class MainWindow
         if (order is not null)
             WireBlockOrder(card, body, order, color, up, down);
         var tile = new Border { Child = stack };
+        if (verb is "Sửa" or "Xem luật")
+            texts.MouseLeftButtonUp += async (_, e) =>
+            {
+                e.Handled = true;
+                await edit();
+            };
         GiveHelp(tile, title, string.IsNullOrEmpty(details) ? "Mở thẻ để xem hoặc sửa cấu hình của khối." : details,
             $"Bấm {verb} để chỉnh khối {title}.");
         return tile;
@@ -698,7 +777,7 @@ public partial class MainWindow
             button.Margin = new Thickness(0, 0, 7, 4);
             bar.Children.Add(button);
         }
-        if (canvas.Parent is not Border)
+            if (canvas.Parent is not Border)
             bar.Children.Add(TourMenuButton());
         canvas.Children.Add(bar);
         canvas.Children.Add(new TextBlock { Text = help, Foreground = Brush("Muted"), Margin = new Thickness(0, 0, 0, 11) });

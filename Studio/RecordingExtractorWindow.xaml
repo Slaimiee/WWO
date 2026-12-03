@@ -66,6 +66,7 @@
                 <TextBlock Text="Tạo thành phần" Margin="0,14,0,3"/>
                 <ComboBox x:Name="Component" SelectedIndex="0" SelectionChanged="ComponentChanged">
                     <ComboBoxItem Content="Bước Set up"/>
+                    <ComboBoxItem Content="Tín hiệu nhận diện"/>
                     <ComboBoxItem Content="Transmit + Rule + Action Click"/>
                 </ComboBox>
                 <ComboBox x:Name="Stage" SelectedIndex="0" Margin="0,6,0,0">

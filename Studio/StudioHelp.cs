@@ -90,8 +90,7 @@ public partial class MainWindow
             helpCard.PlacementTarget = target;
             var body = new StackPanel();
             body.Children.Add(new TextBlock { Text = note.Name, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
-            body.Children.Add(HelpLine("Khi nào dùng", note.Use));
-            body.Children.Add(HelpLine("Ví dụ", note.Example));
+            body.Children.Add(HelpLine("", note.Use.Split(". ", 2)[0].TrimEnd('.') + "."));
             var card = HelpSurface(body);
             card.IsHitTestVisible = false;
             helpCard.Child = card;
@@ -185,7 +184,7 @@ public partial class MainWindow
 
     private TextBlock HelpLine(string heading, string text) => new()
     {
-        Text = $"{heading} · {text}", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 7, 0, 0),
+        Text = heading.Length == 0 ? text : $"{heading} · {text}", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 7, 0, 0),
         Foreground = Brush("Muted")
     };
 
@@ -234,7 +233,10 @@ public partial class MainWindow
         var entry = QuickTours[lesson].Steps[step];
         if (entry.Section is not null)
             blockSection = entry.Section;
-        await ShowPage(entry.Page);
+        if (entry.Page is "control" or "library")
+            await SelectMainTab("connect");
+        else
+            await ShowPage(entry.Page);
         if (version != tourVersion)
             return;
         var match = TourTarget(entry.Target);

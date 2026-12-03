@@ -180,29 +180,29 @@ public partial class MainWindow
         ProgramPane.RowDefinitions.Add(new RowDefinition());
         ProgramPane.Children.Add(bar);
         var workspace = new Grid { Margin = new Thickness(0, 4, 0, 0) };
-        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(180) });
-        var flyoutColumn = new ColumnDefinition { Width = new GridLength(0) };
-        workspace.ColumnDefinitions.Add(flyoutColumn);
+        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(215) });
         workspace.ColumnDefinitions.Add(new ColumnDefinition());
+        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(225) });
         Grid.SetRow(workspace, 1);
         ProgramPane.Children.Add(workspace);
         Grid.SetRow(json, 1);
         ProgramPane.Children.Add(json);
 
-        var categories = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+        var library = new DockPanel { Margin = new Thickness(0, 0, 10, 0) };
+        var categories = new StackPanel();
         workspace.Children.Add(new Border { Child = new ScrollViewer
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = categories
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = library
         } });
+        DockPanel.SetDock(categories, Dock.Top);
+        library.Children.Add(categories);
         categories.Children.Add(new TextBlock { Text = "Danh mục khối", FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 2, 0, 10) });
         var categoryButtons = new List<(string Name, BlockColor Color, Button Button)>();
         var palette = new StackPanel { Margin = new Thickness(11, 11, 11, 11) };
         var flyout = new Border { Background = new SolidColorBrush(Color.FromArgb(231, 227, 242, 253)), BorderBrush = Brush("Border"), BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 12, 0),
-            Child = new ScrollViewer { Content = palette, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } };
-        Grid.SetColumn(flyout, 1);
-        workspace.Children.Add(flyout);
+            CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 8, 0, 0), Child = palette };
+        library.Children.Add(flyout);
 
         var surface = new Grid { Background = Brushes.White };
         surface.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -229,8 +229,23 @@ public partial class MainWindow
         canvas.Children.Add(empty);
         var frame = new Border { Background = Brushes.White, BorderBrush = Brush("Border"), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10), Child = surface, ClipToBounds = true };
-        Grid.SetColumn(frame, 2);
+        Grid.SetColumn(frame, 1);
         workspace.Children.Add(frame);
+        var properties = new StackPanel { Margin = new Thickness(8, 0, 0, 0) };
+        var propertiesScroll = new ScrollViewer { Content = properties, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Grid.SetColumn(propertiesScroll, 2);
+        workspace.Children.Add(propertiesScroll);
+        ProgramNode? inspectedNode = null;
+        WrapPanel? inspectedValues = null;
+        StackPanel? inspectedCard = null;
+        void ResetInspector()
+        {
+            properties.Children.Clear();
+            properties.Children.Add(new TextBlock { Text = "Thuộc tính nhanh", FontWeight = FontWeights.Bold,
+                Margin = new Thickness(4, 0, 0, 9) });
+            inspectedValues = null;
+            inspectedCard = null;
+        }
         var example = new Button { Content = "Mẫu minh họa", Margin = new Thickness(0, 0, 8, 8) };
         bar.Children.Insert(bar.Children.IndexOf(save) + 1, example);
         example.Click += (_, _) =>
@@ -302,7 +317,6 @@ public partial class MainWindow
                 button.Foreground = Brushes.White;
                 AutomationProperties.SetHelpText(button, selected ? "Đang mở. Bấm lại để đóng." : "Mở danh mục.");
             }
-            flyoutColumn.Width = new GridLength(programCategory is null ? 0 : 250);
             flyout.Visibility = programCategory is null ? Visibility.Collapsed : Visibility.Visible;
             palette.Children.Clear();
             if (programCategory is null)
@@ -526,6 +540,7 @@ public partial class MainWindow
 
         void Draw()
         {
+            ResetInspector();
             renderedBlocks.Clear();
             actionHighlightKeys.Clear();
             content.Children.Clear();
@@ -714,7 +729,38 @@ public partial class MainWindow
                     : "Kéo khối vào nhánh phù hợp rồi bấm Lưu khối.");
             if (node.Kind == "action" && program.Length > 5 && int.TryParse(program[5], out var ruleIndex))
                 AddProbeMenu(card, () => TestAction(false), () => TestAction(true));
+            title.MouseLeftButtonUp += (_, e) => { e.Handled = true; Inspect(); };
+            if (ReferenceEquals(inspectedNode, node))
+                Inspect();
             return card;
+
+            void Inspect()
+            {
+                if (inspectedValues is not null && inspectedCard is not null)
+                {
+                    properties.Children.Remove(inspectedValues);
+                    inspectedCard.Children.Insert(1, inspectedValues);
+                }
+                ResetInspector();
+                inspectedNode = node;
+                properties.Children.Add(new TextBlock { Text = template.Title, TextWrapping = TextWrapping.Wrap,
+                    FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 6) });
+                if (values.Children.Count > 0)
+                {
+                    panel.Children.Remove(values);
+                    properties.Children.Add(values);
+                    inspectedValues = values;
+                    inspectedCard = panel;
+                }
+                if (node.Kind == "action" && program.Length > 5)
+                    properties.Children.Add(BlockButton("▶ Chạy thử khối", () => TestAction(false)));
+                properties.Children.Add(BlockButton("Đưa ô chỉnh sửa về khối", () =>
+                {
+                    inspectedNode = null;
+                    Draw();
+                    return Task.CompletedTask;
+                }));
+            }
 
             Task TestAction(bool execute)
             {
