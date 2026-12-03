@@ -75,6 +75,7 @@
     }
 
     Sample(hwnd, client, cache, publishRules := 0, pruneRules := 0, background := false) {
+        global studioBridge
         now := A_TickCount
         if now + 15 < this.nextScan {
             this.Merge(background)
@@ -104,8 +105,12 @@
                     try matched := this.Matches(item, hwnd, client, cache)
                     catch as err {
                         this.actions.signalError := item.name " — " err.Message
+                        if IsSet(studioBridge)
+                            studioBridge.Diagnostic("tx/" item.name, this.actions.rules.RecognitionError(err, item.region, cache))
                         continue
                     }
+                    if IsSet(studioBridge)
+                        studioBridge.Diagnostic("tx/" item.name)
                     if !matched
                         continue
                 }

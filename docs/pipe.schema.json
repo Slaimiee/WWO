@@ -339,6 +339,28 @@
           }
         }
       }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","seq","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "EVENT_RECOGNITION_DIAGNOSTIC"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "seq": {"$ref": "#/$defs/seq"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision","runId","key","detail"],
+          "properties": {
+            "revision": {"$ref": "#/$defs/revision"},
+            "runId": {"$ref": "#/$defs/token"},
+            "key": {"type": "string","minLength": 1,"maxLength": 200},
+            "detail": {"type": "string","maxLength": 600}
+          }
+        }
+      }
     }
   ],
   "$defs": {

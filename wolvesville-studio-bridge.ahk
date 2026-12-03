@@ -33,8 +33,6 @@
             return this.View(this.BlockAction(command[3], row, target))
         }
         if page = "program" {
-            if command[3] = "save"
-                this.SaveProgram(lines, row)
             return this.View(command[3] = "back" ? "blocks" : "program")
         }
         this.Apply(page, lines)
@@ -48,7 +46,7 @@
         return this.Record("state", m.state, m.capture ? 1 : 0, m.message.Text, m.liveStatus.Text,
             g.boundText.Text, g.status.Text, m.startButton.Enabled, m.pauseButton.Enabled,
             m.stopButton.Enabled, g.bindButton.Enabled, g.unlockButton.Enabled, g.offscreenButton.Enabled,
-            g.restoreButton.Enabled, m.library.status.Text)
+            g.restoreButton.Enabled, m.library.status.Text, this.HasOwnProp("pickedPoint") ? this.pickedPoint : "")
     }
 
     Apply(page, lines) {
@@ -298,7 +296,7 @@
                 if this.programIndex {
                     rule := r.rules[this.programIndex]
                     r.programs.EnsureIds(rule)
-                    data := this.Record("program", rule.name, r.actionTypes[rule.action], rule.group, rule.id)
+                    data := this.Record("program", rule.name, r.actionTypes[rule.action], rule.group, rule.id, this.programIndex)
                     if r.programs.Has(rule)
                         for item in rule.program
                             data .= this.Record("instruction", item.depth, item.branch, item.kind, item.a, item.b, item.c,
@@ -342,6 +340,26 @@
         s := m.setup
         this.blockStatus := ""
         switch action {
+            case "attachTransmit":
+                rule := r.rules[row]
+                item := a.tx.items[Integer(target)]
+                for condition in rule.conditions
+                    if condition.kind = 7 && condition.value = item.name {
+                        this.blockStatus := "Luật đã có điều kiện tín hiệu " item.name "."
+                        return "blocks"
+                    }
+                if rule.conditions.Length >= 100
+                    throw Error("Luật đã có 100 điều kiện.")
+                rule.conditions.Push({kind: 7, region: "", value: item.name, enabled: 1, gate: ""})
+                this.blockStatus := "Đã thêm điều kiện tín hiệu " item.name "."
+            case "pickPoint":
+                this.pickedPoint := ""
+                m.CaptureRegion(m.manager.gui, ObjBindMethod(m.library, "Report"), ObjBindMethod(this, "SavePickedPoint"), true, true)
+            case "pickStep", "pickCondition", "pickTransmit", "pickRule":
+                item := action = "pickStep" ? s.steps[row] : action = "pickTransmit" ? a.tx.items[row]
+                    : action = "pickRule" ? r.rules[row] : r.rules[row].conditions[Integer(target)]
+                m.CaptureRegion(m.manager.gui, ObjBindMethod(m.library, "Report"),
+                    ObjBindMethod(this, "SaveInlineRegion", action, item), action = "pickRule", true)
             case "newStep": return this.Action("setup", "new", 0)
             case "editStep":
                 if row && row <= s.steps.Length
@@ -401,6 +419,34 @@
         return "blocks"
     }
 
+    SavePickedPoint(capture, left, top, width, height) {
+        x := capture.area.x + left - capture.client.x
+        y := capture.area.y + top - capture.client.y
+        this.pickedPoint := x "," y
+        return Format("Đã lấy tọa độ client ({}, {}).", x, y)
+    }
+
+    SaveInlineRegion(action, item, capture, left, top, width, height) {
+        r := this.rules
+        index := 1
+        while r.regions.Has("vung" index)
+            index += 1
+        name := "vung" index
+        if action = "pickRule" && item.action != 1
+            throw Error("Chỉ có thể đặt điểm bấm cho luật Bấm ô.")
+        png := action = "pickStep" && item.source = 1 ? item.file
+            : action = "pickTransmit" && item.source = 1 ? item.value
+            : action = "pickCondition" && r.IsImageCondition(item.kind) ? item.value : ""
+        if png
+            this.macro.SaveSample(png, capture, left, top, width, height)
+        r.SaveRegion(name, capture, left, top, width, height)
+        if action = "pickRule"
+            item.target := name
+        else
+            item.region := name
+        return "Đã gắn " name (png ? " và lưu thêm mẫu " png : "") "."
+    }
+
     ParseProgram(rows) {
         instructions := []
         seen := Map()
@@ -427,11 +473,7 @@
         return instructions
     }
 
-    SaveProgram(lines, target) {
-        rows := []
-        for line in lines
-            rows.Push(this.Split(line))
-        instructions := this.ParseProgram(rows)
+    StoreProgram(instructions, target) {
         r := this.rules
         index := this.programIndex
         if !index {
@@ -470,12 +512,13 @@
             reply .= this.Record("blockTransmit", index, item.name, item.owner, a.tx.modes[item.mode],
                 item.source, item.region, item.value, item.stop)
         for index, rule in r.rules {
+            r.programs.EnsureIds(rule)
             reply .= this.Record("blockRule", index, rule.name, rule.group, r.modes[rule.mode],
                 r.actionTypes[rule.action], rule.target, rule.after, rule.enabled,
-                r.programs.Has(rule) ? rule.program.Length : 0)
+                r.programs.Has(rule) ? rule.program.Length : 0, rule.id)
             for number, condition in rule.conditions
                 reply .= this.Record("blockCondition", index, number, r.types[condition.kind],
-                    condition.region, condition.value, condition.gate, condition.enabled)
+                    condition.region, condition.value, condition.gate, condition.enabled, condition.kind)
         }
         m.library.Refresh()
         for index, file in m.library.files

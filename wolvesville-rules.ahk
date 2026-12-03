@@ -338,8 +338,8 @@
                 throw Error("Tên này đã dùng cho một Transmit.")
             if action = 2 && this.actions.GroupReceives(group, name)
                 throw Error("Tín hiệu kích hoạt nhóm phải được phát từ một nhóm khác.")
-            if action = 1 && target != "auto" && !RegExMatch(target, "^slot(?:[1-9]|1[0-6])$")
-                throw Error("Ô bấm phải là auto hoặc slot1…slot16.")
+            if action = 1 && target != "auto" && !this.regions.Has(target) && !RegExMatch(target, "^slot(?:[1-9]|1[0-6])$")
+                throw Error("Chọn vùng bấm đã vẽ hoặc đích auto.")
             if action = 3 && (!this.regions.Has(target) || RegExMatch(target, "^slot\d+$"))
                 throw Error("Vẽ vùng ô nhập chat (ví dụ chatbox) rồi nhập tên vùng đó.")
             if this.skill.Value && action != 1
@@ -844,6 +844,29 @@
         return true
     }
 
+    PerformGesture(rule, action, mode, first, last, hwnd, client, preview := false) {
+        area := this.ScreenArea(action.slot, client)
+        if !area || A_TickCount >= action.deadline || GetKeyState("LButton", "P")
+            || (rule.opening && (!this.roundStarted || A_TickCount >= this.roundStarted + 10000))
+            || !WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+            return false
+        points := last ? [first, last] : [first]
+        for point in points {
+            point.x += client.x
+            point.y += client.y
+            if point.x < area.x || point.y < area.y || point.x >= area.x + area.w || point.y >= area.y + area.h
+                return false
+        }
+        if !preview {
+            if mode = "swipe"
+                MouseClickDrag("Left", first.x, first.y, last.x, last.y, 10)
+            else
+                Click(first.x, first.y)
+            this.nextAction := A_TickCount + 650
+        }
+        return true
+    }
+
     ChatPayload(action) {
         if this.actions.clock.phase != "Discussion" || !action.seats.Count
             return ""
@@ -855,6 +878,7 @@
     }
 
     Evaluate(rule, hwnd, client, cache, excluded := "") {
+        global studioBridge
         matches := 0
         slot := 0
         ambiguous := false
@@ -863,7 +887,7 @@
         imageMatched := false
         seats := Map()
         actionType := rule.HasOwnProp("action") ? rule.action : 1
-        for condition in rule.conditions {
+        for number, condition in rule.conditions {
             if condition.HasOwnProp("enabled") && !condition.enabled
                 continue
             if condition.HasOwnProp("gate") && condition.gate && !this.actions.live.Has(condition.gate) {
@@ -875,8 +899,17 @@
             if condition.kind = 7 {
                 result := this.LiveCondition(condition.value)
             } else {
-                if !cache.Has(key)
-                    cache[key] := this.EvaluateCondition(condition, hwnd, client, cache, excluded)
+                diagnostic := rule.HasOwnProp("id") ? "condition/" rule.id "/" number : ""
+                try {
+                    if !cache.Has(key)
+                        cache[key] := this.EvaluateCondition(condition, hwnd, client, cache, excluded)
+                    if diagnostic && IsSet(studioBridge)
+                        studioBridge.Diagnostic(diagnostic)
+                } catch as err {
+                    if diagnostic && IsSet(studioBridge)
+                        studioBridge.Diagnostic(diagnostic, this.RecognitionError(err, condition.region, cache))
+                    throw err
+                }
                 result := cache[key]
             }
             if rule.skill && (condition.kind = 2 || condition.kind = 5 || condition.kind = 6) {
@@ -917,6 +950,20 @@
             : (rule.target = "auto" ? "slot" slot : rule.target)
         return excluded && target = excluded ? 0 : {slot: target, signal: signal, deadline: deadline,
             seat: slot && !ambiguous ? slot : 0, seats: seats}
+    }
+
+    RecognitionError(error, region, cache) {
+        text := error.Message
+        snapshot := cache.Get("OCR|" region, 0)
+        if snapshot && snapshot.lines.Length {
+            text .= " · OCR đọc:"
+            for line in snapshot.lines {
+                text .= " " line
+                if StrLen(text) >= 600
+                    break
+            }
+        }
+        return text
     }
 
     LiveCondition(name) {

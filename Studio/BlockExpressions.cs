@@ -49,7 +49,7 @@ public partial class MainWindow
                     throw new InvalidOperationException("Dữ liệu biểu thức không hợp lệ.");
                 var value = text.Substring(separator + 1, length);
                 offset = separator + 1 + length;
-                var count = kind switch { 'c' or 'j' or 'r' => 2, '!' => 1, _ => 0 };
+                var count = kind switch { 'c' or 'j' or 'r' or 'p' => 2, '!' => 1, _ => 0 };
                 var children = new Expression[count];
                 for (var index = 0; index < count; index++)
                     children[index] = Read(depth + 1);

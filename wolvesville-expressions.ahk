@@ -10,7 +10,7 @@
     }
 
     Read(text, &offset, depth) {
-        if depth > 12 || !RegExMatch(text, "\G([ntbvelscjr!])(\d{1,4}):", &match, offset)
+        if depth > 12 || !RegExMatch(text, "\G([ntbvelscjrp!])(\d{1,4}):", &match, offset)
             throw Error("Biểu thức bị thiếu hoặc lồng quá sâu.")
         count := Integer(match[2])
         offset += StrLen(match[0])
@@ -30,7 +30,7 @@
         if kind = "j" && value != "and" && value != "or"
             throw Error("Chọn và hoặc hoặc.")
         operands := []
-        Loop kind = "c" || kind = "j" || kind = "r" ? 2 : kind = "!" ? 1 : 0
+        Loop kind = "c" || kind = "j" || kind = "r" || kind = "p" ? 2 : kind = "!" ? 1 : 0
             operands.Push(this.Read(text, &offset, depth + 1))
         return {kind: kind, value: value, operands: operands}
     }
@@ -45,6 +45,8 @@
             case "s": return programs.rules.actions.live.Has(node.value)
             case "l": return node.value = "" ? [] : StrSplit(node.value, ",", " ")
             case "r": return [this.Eval(node.operands[1], programs, session), this.Eval(node.operands[2], programs, session)]
+            case "p": return {x: programs.Numeric(this.Eval(node.operands[1], programs, session)),
+                y: programs.Numeric(this.Eval(node.operands[2], programs, session))}
             case "!": return !this.Eval(node.operands[1], programs, session)
             case "j":
                 left := this.Eval(node.operands[1], programs, session)

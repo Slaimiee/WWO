@@ -44,7 +44,7 @@
       "additionalProperties": false,
       "required": ["kind","value","operands"],
       "properties": {
-        "kind": {"enum":["n","t","b","v","e","l","s","c","j","r","!"]},
+        "kind": {"enum":["n","t","b","v","e","l","s","c","j","r","p","!"]},
         "value": {"type":"string","maxLength":4000},
         "operands": {"type":"array","items":{"$ref":"#/$defs/expression"},"maxItems":2}
       }

@@ -32,6 +32,7 @@ internal sealed class PipeServerManager : IDisposable
     private int disposed;
 
     public event Action<JsonElement>? EventReceived;
+    public event Action? Disconnected;
 
     private PipeServerManager(Process engine, NamedPipeServerStream pipe, SafeFileHandle job, string session, string directory)
     {
@@ -105,13 +106,14 @@ internal sealed class PipeServerManager : IDisposable
 
     public void GrantForeground() => AllowSetForegroundWindow(engine.Id);
 
-    public async Task<List<string[]>> RequestAsync(params string[][] rows)
+    public async Task<List<string[]>> RequestAsync(ScenarioAdapter.Request request)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var rows = request.Rows;
         var command = rows[0];
         if (command[0] == "draft")
         {
-            var validated = await SendAsync("VALIDATE_PROGRAM", new { rows = rows.Skip(1) }, timeout.Token);
+            var validated = await SendAsync("VALIDATE_PROGRAM", new { program = request.Program!.Value }, timeout.Token);
             var scenario = JsonNode.Parse(savedConfig.GetRawText())!.AsObject();
             var rule = scenario["rules"]!.AsArray().OfType<JsonObject>()
                 .SingleOrDefault(item => item["id"]?.GetValue<string>() == command[1])
@@ -149,7 +151,10 @@ internal sealed class PipeServerManager : IDisposable
             if (command[2] is "stop" or "pause" or "start")
                 rows = [["view", "control"]];
         }
-        var reply = ReadRows(await SendAsync("STUDIO_REQUEST", new { rows }, timeout.Token));
+        var reply = command is ["do", "program", "save", var target]
+            ? ReadRows(await SendAsync("SAVE_PROGRAM", new { target = int.Parse(target, System.Globalization.CultureInfo.InvariantCulture),
+                program = request.Program!.Value }, timeout.Token))
+            : ReadRows(await SendAsync("STUDIO_REQUEST", ScenarioAdapter.WorkspaceBody(rows), timeout.Token));
         var state = reply.FirstOrDefault(row => row[0] == "state");
         if (state is { Length: > 2 })
             paused = state[1] == "paused";
@@ -158,7 +163,7 @@ internal sealed class PipeServerManager : IDisposable
         {
             await ApplyDraftAsync(timeout.Token);
             if (command[0] == "view")
-                reply = ReadRows(await SendAsync("STUDIO_REQUEST", new { rows }, timeout.Token));
+                reply = ReadRows(await SendAsync("STUDIO_REQUEST", ScenarioAdapter.WorkspaceBody(rows), timeout.Token));
         }
         else if (!draftPending && state is { Length: > 2 } && state[1] == "idle"
             && ((command[0] == "do" && command[1] != "control" && !capturing) || (capturePending && !capturing)))
@@ -350,7 +355,7 @@ internal sealed class PipeServerManager : IDisposable
                         result.TrySetResult(body.Clone());
                 }
                 break;
-            case "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE":
+            case "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or "EVENT_RECOGNITION_DIAGNOSTIC":
                 EventReceived?.Invoke(message.Clone());
                 break;
         }
@@ -445,5 +450,6 @@ internal sealed class PipeServerManager : IDisposable
         catch (InvalidOperationException) { }
         job.Dispose();
         engine.Dispose();
+        Disconnected?.Invoke();
     }
 }

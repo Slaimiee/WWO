@@ -4,8 +4,7 @@ using System.Text.Json.Nodes;
 
 namespace WolvesvilleStudio;
 
-// The engine still uses compact expressions and a preorder instruction list.
-// Keep the adapter at the disk boundary so neither representation can leak into the other.
+// Convert compact editor instructions and expressions to the JSON scenario tree.
 internal static class ScenarioPrograms
 {
     private sealed record Branch(JsonArray Body, JsonArray? Otherwise);
@@ -17,34 +16,7 @@ internal static class ScenarioPrograms
         {
             if (rule["program"] is not JsonArray rows)
                 continue;
-            var stacks = new JsonArray();
-            var parents = new List<Branch>();
-            JsonArray? root = null;
-            foreach (var row in rows.OfType<JsonObject>())
-            {
-                var depth = Number(row, "depth");
-                var id = Text(row, "id");
-                if (depth < 0 || depth > parents.Count || id.Length == 0)
-                    throw new InvalidDataException("Cấu trúc hoặc ID khối không hợp lệ.");
-                if (depth == 0 && (root is null || Text(row, "x").Length != 0))
-                {
-                    root = [];
-                    stacks.Add(new JsonObject { ["id"] = "stack-" + id, ["position"] = new JsonObject
-                    {
-                        ["x"] = Text(row, "x").Length == 0 ? 18 : Number(row, "x"),
-                        ["y"] = Text(row, "y").Length == 0 ? 16 : Number(row, "y")
-                    }, ["blocks"] = root });
-                }
-                var block = StoreBlock(row);
-                var siblings = depth == 0 ? root! : Number(row, "branch") == 1
-                    ? parents[depth - 1].Otherwise : parents[depth - 1].Body;
-                if (siblings is null)
-                    throw new InvalidDataException("Nhánh khối không hợp lệ.");
-                siblings.Add(block);
-                parents.RemoveRange(depth, parents.Count - depth);
-                parents.Add(new Branch((block["body"] ?? block["then"]) as JsonArray ?? [], block["else"] as JsonArray));
-            }
-            rule["program"] = new JsonObject { ["stacks"] = stacks };
+            rule["program"] = StoreProgram(rows);
         }
 
         foreach (var transmit in runtime["transmits"]!.AsArray().OfType<JsonObject>())
@@ -55,6 +27,38 @@ internal static class ScenarioPrograms
                 transmit["payload"] = JsonNode.Parse(expression);
         }
         return runtime;
+    }
+
+    public static JsonObject StoreProgram(JsonArray rows)
+    {
+        var stacks = new JsonArray();
+        var parents = new List<Branch>();
+        JsonArray? root = null;
+        foreach (var row in rows.OfType<JsonObject>())
+        {
+            var depth = Number(row, "depth");
+            var id = Text(row, "id");
+            if (depth < 0 || depth > parents.Count || id.Length == 0)
+                throw new InvalidDataException("Cấu trúc hoặc ID khối không hợp lệ.");
+            if (depth == 0 && (root is null || Text(row, "x").Length != 0))
+            {
+                root = [];
+                stacks.Add(new JsonObject { ["id"] = "stack-" + id, ["position"] = new JsonObject
+                {
+                    ["x"] = Text(row, "x").Length == 0 ? 18 : Number(row, "x"),
+                    ["y"] = Text(row, "y").Length == 0 ? 16 : Number(row, "y")
+                }, ["blocks"] = root });
+            }
+            var block = StoreBlock(row);
+            var siblings = depth == 0 ? root! : Number(row, "branch") == 1
+                ? parents[depth - 1].Otherwise : parents[depth - 1].Body;
+            if (siblings is null)
+                throw new InvalidDataException("Nhánh khối không hợp lệ.");
+            siblings.Add(block);
+            parents.RemoveRange(depth, parents.Count - depth);
+            parents.Add(new Branch((block["body"] ?? block["then"]) as JsonArray ?? [], block["else"] as JsonArray));
+        }
+        return new JsonObject { ["stacks"] = stacks };
     }
 
     public static JsonObject ToRuntime(JsonObject stored)
@@ -68,10 +72,7 @@ internal static class ScenarioPrograms
         {
             if (rule["program"] is not JsonObject program)
                 continue;
-            var rows = new JsonArray();
-            foreach (var stack in program["stacks"]!.AsArray().OfType<JsonObject>())
-                Flatten(stack["blocks"]!.AsArray(), rows, 0, 0, stack["position"]!.AsObject());
-            rule["program"] = rows;
+            rule["program"] = ReadProgram(program);
         }
 
         foreach (var transmit in stored["transmits"]!.AsArray().OfType<JsonObject>())
@@ -83,6 +84,14 @@ internal static class ScenarioPrograms
             }
         }
         return stored;
+    }
+
+    public static JsonArray ReadProgram(JsonObject program)
+    {
+        var rows = new JsonArray();
+        foreach (var stack in program["stacks"]!.AsArray())
+            Flatten(stack!["blocks"]!.AsArray(), rows, 0, 0, stack["position"]!.AsObject());
+        return rows;
     }
 
     private static void Flatten(JsonArray blocks, JsonArray rows, int depth, int branch, JsonObject? position = null)
@@ -197,7 +206,7 @@ internal static class ScenarioPrograms
 
     private static int Arity(char kind) => kind switch
     {
-        'c' or 'j' or 'r' => 2,
+        'c' or 'j' or 'r' or 'p' => 2,
         '!' => 1,
         'n' or 't' or 'b' or 'v' or 'e' or 'l' or 's' => 0,
         _ => throw new InvalidDataException("Kiểu Expression không hợp lệ.")

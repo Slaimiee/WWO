@@ -2,6 +2,35 @@
 
 ## Trạng thái triển khai
 
+### Luồng lệnh và phản hồi của workspace
+
+```mermaid
+flowchart LR
+    Workspace["Block workspace<br/>BlockWorkspace.cs"] -->|Lệnh danh mục và luật| Adapter["Scenario adapter<br/>ScenarioAdapter.cs"]
+    Editor["Program editor<br/>ProgramWorkspace.cs"] -->|Bản sửa chương trình| Adapter
+    Codec["ScenarioPrograms.cs<br/>Mã hóa biểu thức và cây khối"] -->|Chuyển đổi đầu vào| Adapter
+    Adapter -->|Lệnh và cây JSON| Window["Studio window<br/>MainWindow.xaml.cs"]
+    Window -->|Gửi lệnh| Pipe["Pipe manager<br/>PipeServerManager.cs"]
+    Pipe -->|JSON Lines| Bridge["Studio bridge<br/>StudioBridge.ahk"]
+    Bridge --> Automation["Automation runtime"]
+    Automation -.->|Block, Transmit và trạng thái phiên| Bridge
+    Bridge -.->|Sự kiện JSON Lines| Pipe
+    Pipe -.->|Giải mã sự kiện| Adapter
+    Adapter -.->|Sự kiện đã định kiểu| Window
+    Window -.->|Cập nhật trên UI thread| Workspace
+    Workspace -.->|Trạng thái highlight theo ID| Editor
+```
+
+Lệnh workspace đi qua `ScenarioAdapter`. Khi lưu chương trình, adapter dùng `ScenarioPrograms` để tạo cây `stacks/blocks/inputs` và gửi bằng `SAVE_PROGRAM` hoặc `VALIDATE_PROGRAM` với bản nháp. Runtime dùng cùng bộ biên dịch cây như `SYNC_CONFIG`. Giao thức vẫn giữ `STUDIO_REQUEST` cho lệnh danh mục và trình chỉnh sửa cũ.
+
+Workspace nhận `EVENT_BLOCK_ACTIVE`, `EVENT_TX_UPDATE` và `EVENT_RUN_STATE`. Sự kiện được lọc theo run ID, revision và số thứ tự. Thẻ luật và thẻ Transmit sáng viền khi hoạt động. Di chuột lên Transmit để xem payload. Program editor dùng chung trạng thái để làm sáng khối đang chạy. Khi tạm ngưng, viền chuyển sang trạng thái mờ. Khi dừng hoặc mất kết nối, workspace xóa trạng thái runtime.
+
+Workspace có khe boolean và tọa độ riêng. Trong nhóm, kéo Transmit vào khe Điều kiện của luật. Trong Program editor, dùng dấu ống ngắm để lấy tọa độ client của điểm Click hoặc hai đầu Swipe. Cả hai đầu Swipe phải nằm trong vùng bấm hợp lệ của luật. Thẻ nhận diện hỗ trợ chọn vùng tại chỗ, có kính lúp và lưu thêm ảnh mẫu khi thẻ dùng PNG.
+
+**Program editor · JSON** hiển thị cây của workspace đang sửa. **Sync → Khối** gửi `VALIDATE_PROGRAM` để AHK xác thực cây, sau đó dựng lại các khối và giữ ID. **Lưu khối** hoặc **Lưu bản nháp** vẫn là bước ghi cấu hình.
+
+`TEST_BLOCK` là lệnh Studio mở rộng, nhận `kind` (step, transmit, condition, action), `row`, `target` cho điều kiện và cây `program` tùy chọn cho Action. Chạy thử yêu cầu macro dừng và đã khóa HWND. Thao tác mặc định xem trước. Tùy chọn thực thi riêng dùng `execute:true` cho Click/Swipe. Cả hai trả ACK `TEST_RESULT` kèm thông báo, gồm văn bản OCR thực đọc khi có dữ liệu. Lỗi nhận diện lúc chạy phát `EVENT_RECOGNITION_DIAGNOSTIC` để thẻ hiện viền đỏ và nguyên nhân. Detail rỗng xóa lỗi cũ.
+
 Studio đang chạy qua `PipeServerManager` và `StudioBridgeTransport` với JSON Lines, heartbeat hai chiều và Windows Job Object. Tệp `Wolvesville.Studio.json` dùng [schema lưu trữ đang triển khai](studio-storage.schema.json), lưu program thành cây stack, block, nhánh và toán hạng. Studio đọc được snapshot `studio-compat-1` cũ và ghi định dạng `studio-compat-2` khi lưu. `SYNC_CONFIG` chuyển cây này qua pipe để AHK kiểm tra và biên dịch vào RAM. `READ_CONFIG` xuất dạng nội bộ của engine để tiếp tục hỗ trợ trình chỉnh sửa hiện có. `STUDIO_REQUEST` mang các hàng của giao diện dưới dạng mảng JSON. Schema kịch bản v1 bên dưới vẫn là đích cho mô hình tham chiếu chung giữa Studio và runtime.
 
 Lần mở đầu tiên nhập hai INI cũ. Những lần mở sau đọc JSON từ phía WPF. AHK chạy qua Studio không ghi hai INI đó. `StudioSettings.ini` lưu kích thước và trạng thái phóng to cửa sổ. Khi đang chạy hoặc tạm ngưng, mở một workspace đã gắn với luật và dùng **Lưu bản nháp**. Studio xác thực block qua pipe, ghi revision vào đĩa, rồi đồng bộ sau khi dừng. Các màn hình chỉnh sửa khác vẫn dùng trạng thái idle. ID luật và block đã lưu giữ nguyên khi đổi thứ tự. ID của một stack hiện theo ID khối đứng đầu.

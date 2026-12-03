@@ -17,6 +17,7 @@ class StudioBridgeTransport {
         this.sequence := 0
         this.runId := ""
         this.signalStates := Map()
+        this.diagnostics := Map()
         this.lastPing := A_TickCount
         this.pingId := ""
         this.lastBeat := A_TickCount
@@ -152,6 +153,8 @@ class StudioBridgeTransport {
 
     HandleMessage(kind, body) {
         switch kind {
+            case "TEST_BLOCK":
+                return this.ProbeBlock(body)
             case "READ_CONFIG":
                 r := this.rules
                 a := r.actions
@@ -162,7 +165,12 @@ class StudioBridgeTransport {
                     scan: {interval: this.macro.interval, tolerance: this.macro.tolerance,
                         phaseRegion: a.phaseRegion, timeRegion: a.timeRegion}}}
             case "VALIDATE_PROGRAM":
-                return {type: "PROGRAM_VALID", program: this.ParseProgram(body["rows"])}
+                return {type: "PROGRAM_VALID", program: this.CompileProgramTree(body["program"])}
+            case "SAVE_PROGRAM":
+                if this.macro.IsBusy()
+                    throw Error("Dùng Lưu bản nháp khi macro đang chạy.")
+                this.StoreProgram(this.CompileProgramTree(body["program"]), body["target"])
+                return this.RowsReply(this.View("program"))
             case "SYNC_CONFIG":
                 if this.macro.IsBusy()
                     throw Error("Cần dừng macro trước khi nạp cấu hình.")
@@ -193,10 +201,7 @@ class StudioBridgeTransport {
                 request := ""
                 for row in body["rows"]
                     request .= this.Record(row*)
-                records := []
-                for line in StrSplit(RTrim(this.Request(RTrim(request, Chr(10))), Chr(10)), Chr(10))
-                    records.Push(this.Split(line))
-                return {type: "STUDIO_ROWS", rows: records}
+                return this.RowsReply(this.Request(RTrim(request, Chr(10))))
             case "CMD_START":
                 if !this.revision || body["revision"] != this.revision
                     throw Error("Cấu hình chưa được đồng bộ.")
@@ -212,6 +217,110 @@ class StudioBridgeTransport {
             default: throw Error("Loại gói Studio chưa được hỗ trợ: " kind)
         }
         return {type: "STATE", state: this.macro.state, runId: this.macro.state = "idle" ? WolvesvilleJson.Null : this.runId}
+    }
+
+    ProbeBlock(body) {
+        if this.macro.IsBusy() || !this.manager.CheckBinding() || this.manager.hidden
+            throw Error("Dừng macro và khóa cửa sổ để thử khối.")
+        hwnd := this.manager.bound.hwnd
+        WinActivate(hwnd)
+        if !WinWaitActive(hwnd, , 2)
+            throw Error("Không thể đưa cửa sổ đã khóa ra trước.")
+        client := this.macro.ClientArea(hwnd)
+        cache := Map()
+        r := this.rules
+        tx := r.actions.tx
+        kind := body["kind"]
+        if kind = "step" {
+            step := this.macro.steps[body["row"]]
+            tx.Prepare()
+            if step.source = 1 && !tx.templates.Has(step.file) {
+                samples := this.macro.LoadSamples(step.file)
+                if samples.Length
+                    tx.templates[step.file] := samples
+            }
+            if step.source = 1 && !step.region {
+                if !tx.templates.Has(step.file)
+                    throw Error("Chưa có ảnh " step.file ".")
+                area := this.macro.VisibleClient(hwnd)
+                hit := area ? this.macro.Find(hwnd, area, tx.templates[step.file]) : 0
+                match := hit ? tx.Position("", client, hit.x, hit.y, hit.w, hit.h) : false
+            } else
+                match := tx.Matches({source: step.source, region: step.region, value: step.source = 1 ? step.file : step.pattern},
+                    hwnd, client, cache)
+        } else if kind = "transmit" {
+            item := tx.items[body["row"]]
+            tx.Prepare()
+            match := tx.Matches(item, hwnd, client, cache)
+        } else {
+            rule := r.rules[body["row"]]
+            if kind = "condition" {
+                condition := rule.conditions[body["target"]]
+                if r.IsImageCondition(condition.kind) {
+                    samples := this.macro.LoadSamples(condition.value)
+                    if samples.Length
+                        r.images[condition.value] := samples
+                } else if condition.kind = 8 {
+                    Loop 17 {
+                        file := "vote-" (A_Index - 1) ".png"
+                        samples := this.macro.LoadSamples(file)
+                        if samples.Length
+                            r.images[file] := samples
+                    }
+                } else if condition.kind = 6 {
+                    r.actions.Update(hwnd, client, cache)
+                } else if condition.kind = 7 {
+                    r.Prepare()
+                    r.RefreshSignals(hwnd, client, cache)
+                }
+                match := r.EvaluateCondition(condition, hwnd, client, cache, "")
+            } else if kind = "action" {
+                r.Prepare()
+                r.RefreshSignals(hwnd, client, cache)
+                if body.Has("program") {
+                    blocks := this.CompileProgramTree(body["program"])
+                    if blocks.Length != 1 || blocks[1].kind != "action"
+                        throw Error("Chỉ chấp nhận một khối Action.")
+                    action := blocks[1]
+                } else
+                    action := {a: "", b: "", c: ""}
+                match := r.Evaluate(rule, hwnd, client, cache)
+                if !match
+                    return {type: "TEST_RESULT", message: "Điều kiện của luật chưa khớp."}
+                if rule.action != 1
+                    return {type: "TEST_RESULT", message: "Điều kiện khớp. Tín hiệu hoặc nội dung chat đã được kiểm tra ở chế độ xem trước."}
+                execute := body.Get("execute", WolvesvilleJson.False) == WolvesvilleJson.True
+                if action.a {
+                    session := {start: A_TickCount}
+                    ok := r.PerformGesture(rule, match, action.a, r.programs.Value(action.b, session),
+                        action.a = "swipe" ? r.programs.Value(action.c, session) : 0, hwnd, client, !execute)
+                    return {type: "TEST_RESULT", message: ok ? (execute ? "Đã thực hiện thao tác trong vùng " : "Tọa độ hợp lệ trong vùng ") match.slot "."
+                        : "Tọa độ hoặc vùng bấm chưa hợp lệ."}
+                }
+                if execute
+                    return {type: "TEST_RESULT", message: r.PerformAction(rule, match, "", hwnd, client)
+                        ? "Đã bấm vùng " match.slot "." : "Cửa sổ hoặc vùng bấm chưa hợp lệ."}
+                area := r.ScreenArea(match.slot, client)
+                return {type: "TEST_RESULT", message: area ? Format("Vùng {} khớp · tâm client ({}, {}).",
+                    match.slot, area.x - client.x + area.w // 2, area.y - client.y + area.h // 2) : "Chưa có vùng bấm."}
+            } else
+                throw Error("Khối này chưa hỗ trợ chạy thử.")
+        }
+        text := ""
+        for key, reading in cache
+            if SubStr(key, 1, 4) = "OCR|"
+                for line in reading.lines
+                    text .= (text = "" ? "" : " / ") line
+        detail := match && match.HasOwnProp("type") ? WolvesvilleJson.Dump(match) : ""
+        return {type: "TEST_RESULT", message: (match ? "Đã khớp." : "Chưa khớp.")
+            (detail ? " " detail : "") (text ? " OCR đọc: " SubStr(text, 1, 600) : "")}
+    }
+
+    RowsReply(response) {
+        records := []
+        for line in StrSplit(RTrim(response, Chr(10)), Chr(10))
+            records.Push(this.Split(line))
+        return {type: "STUDIO_ROWS", rows: records}
     }
 
     NativeConfig(document) {
@@ -242,10 +351,7 @@ class StudioBridgeTransport {
         for rule in document["rules"] {
             if !rule.Has("program")
                 continue
-            rows := []
-            for stack in rule["program"]["stacks"]
-                this.FlattenBlocks(stack["blocks"], rows, 0, 0, stack["position"])
-            rule["program"] := this.ParseProgram(rows)
+            rule["program"] := this.CompileProgramTree(rule["program"])
         }
         for transmit in document["transmits"]
             if transmit.Has("payload") {
@@ -253,6 +359,13 @@ class StudioBridgeTransport {
                 this.rules.programs.expressions.ValidatePayload(tree)
                 transmit["payloadExpression"] := WolvesvilleJson.Dump(tree)
             }
+    }
+
+    CompileProgramTree(program) {
+        rows := []
+        for stack in program["stacks"]
+            this.FlattenBlocks(stack["blocks"], rows, 0, 0, stack["position"])
+        return this.ParseProgram(rows)
     }
 
     FlattenBlocks(blocks, rows, depth, branch, position := 0) {
@@ -315,6 +428,7 @@ class StudioBridgeTransport {
                 this.Publish("EVENT_RUN_STATE", {state: "idle", reason: "stopped"})
             this.runId := ""
             this.signalStates.Clear()
+            this.diagnostics.Clear()
             return
         }
         if !this.runId {
@@ -349,5 +463,15 @@ class StudioBridgeTransport {
         body.runId := this.runId
         this.sequence += 1
         this.Queue(type, body, , this.sequence)
+    }
+
+    Diagnostic(key, detail := "") {
+        if !this.runId || this.diagnostics.Get(key, "") = detail
+            return
+        if detail
+            this.diagnostics[key] := detail
+        else
+            this.diagnostics.Delete(key)
+        this.Publish("EVENT_RECOGNITION_DIAGNOSTIC", {key: key, detail: SubStr(detail, 1, 600)})
     }
 }

@@ -4,6 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace WolvesvilleStudio;
@@ -11,6 +12,7 @@ namespace WolvesvilleStudio;
 public partial class MainWindow
 {
     private const string BlockDragFormat = "WolvesvilleStudio.ConfigBlock";
+    private const string SignalDragFormat = "WolvesvilleStudio.BooleanSignal";
     private sealed record BlockOrder(string Action, string Lane, int Row);
     private sealed record BlockColor(Brush Ink, Brush Fill, Brush Line);
     private static readonly BlockColor Blue = MakeColor(0x204C89, 0xEEF5FF, 0x91B9EF);
@@ -19,6 +21,162 @@ public partial class MainWindow
     private static readonly BlockColor Amber = MakeColor(0x794913, 0xFFF5E1, 0xE5C38A);
     private string blockSection = "flow";
     private BlockOrder? draggedBlock;
+    private readonly Dictionary<string, HashSet<string>> activeBlocks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Border> renderedBlocks = new(StringComparer.Ordinal);
+    private readonly HashSet<string> actionHighlightKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> runtimeSignals = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> recognitionErrors = new(StringComparer.Ordinal);
+    private readonly List<(Border Tile, string Id, bool Signal, TextBlock Status)> runtimeTiles = [];
+    private string? workspaceRunId;
+    private int workspaceRevision;
+    private long workspaceSequence;
+    private bool workspacePaused;
+
+    private void ApplyWorkspaceEvent(ScenarioAdapter.RuntimeEvent update)
+    {
+        if (closing || update.Sequence <= workspaceSequence)
+            return;
+        workspaceSequence = update.Sequence;
+        if (update.Type == "EVENT_RUN_STATE")
+        {
+            if (update.State == "idle")
+            {
+                if (update.RunId == workspaceRunId)
+                    ClearWorkspaceFeedback();
+                return;
+            }
+            if (update.RunId != workspaceRunId || update.Revision != workspaceRevision)
+            {
+                activeBlocks.Clear();
+                runtimeSignals.Clear();
+                recognitionErrors.Clear();
+                workspaceRunId = update.RunId;
+                workspaceRevision = update.Revision;
+            }
+            workspacePaused = update.State == "paused";
+        }
+        else
+        {
+            if (update.RunId != workspaceRunId || update.Revision != workspaceRevision)
+                return;
+            if (update.Type == "EVENT_RECOGNITION_DIAGNOSTIC")
+            {
+                if (string.IsNullOrEmpty(update.Detail))
+                    recognitionErrors.Remove(update.Key);
+                else
+                    recognitionErrors[update.Key] = update.Detail;
+            }
+            else if (update.Type == "EVENT_TX_UPDATE")
+            {
+                if (update.State == "active")
+                    runtimeSignals[update.Key] = update.Detail;
+                else
+                    runtimeSignals.Remove(update.Key);
+            }
+            else if (update.Type == "EVENT_BLOCK_ACTIVE")
+            {
+                if (update.State == "entered")
+                {
+                    if (!activeBlocks.TryGetValue(update.Key, out var stacks))
+                        activeBlocks[update.Key] = stacks = new(StringComparer.Ordinal);
+                    stacks.Add(update.Detail!);
+                }
+                else if (activeBlocks.TryGetValue(update.Key, out var stacks))
+                {
+                    stacks.Remove(update.Detail!);
+                    if (stacks.Count == 0)
+                        activeBlocks.Remove(update.Key);
+                }
+            }
+        }
+        RefreshWorkspaceFeedback();
+    }
+
+    private void ClearWorkspaceFeedback()
+    {
+        workspaceRunId = null;
+        workspacePaused = false;
+        activeBlocks.Clear();
+        runtimeSignals.Clear();
+        recognitionErrors.Clear();
+        RefreshWorkspaceFeedback();
+    }
+
+    private double BlockHighlight(string key) => activeBlocks.ContainsKey(key) ? workspacePaused ? 0.4 : 1 : 0;
+
+    private Border TrackRuntimeTile(Border tile, string id, bool signal = false)
+    {
+        if (id.Length != 0)
+        {
+            tile.BorderThickness = new Thickness(2);
+            tile.CornerRadius = new CornerRadius(8);
+            tile.BorderBrush = Brushes.Transparent;
+            var status = new TextBlock { Visibility = Visibility.Collapsed, Foreground = Brushes.Firebrick,
+                FontSize = 11, Margin = new Thickness(8, 0, 8, 4), TextWrapping = TextWrapping.Wrap };
+            ((StackPanel)tile.Child).Children.Add(status);
+            var entry = (tile, id, signal, status);
+            runtimeTiles.Add(entry);
+            UpdateRuntimeTile(entry);
+        }
+        return tile;
+    }
+
+    private void UpdateRuntimeTile((Border Tile, string Id, bool Signal, TextBlock Status) entry)
+    {
+        string? payload = null;
+        var active = entry.Signal ? runtimeSignals.TryGetValue(entry.Id, out payload)
+            : activeBlocks.Keys.Any(key => key.StartsWith(entry.Id + "/", StringComparison.Ordinal));
+        var error = recognitionErrors.GetValueOrDefault(entry.Signal ? "tx/" + entry.Id : entry.Id);
+        var brush = error is not null ? Brushes.IndianRed : !active ? Brushes.Transparent
+            : entry.Signal ? Brushes.MediumSeaGreen : workspacePaused ? Brushes.DarkGoldenrod : Brushes.Gold;
+        if (entry.Tile.BorderBrush != brush)
+        {
+            entry.Tile.BorderBrush = brush;
+            entry.Tile.Effect = null;
+            if (active && !workspacePaused && error is null)
+            {
+                var glow = new System.Windows.Media.Effects.DropShadowEffect { Color = brush.Color, BlurRadius = 11,
+                    ShadowDepth = 0, Opacity = 0.55 };
+                entry.Tile.Effect = glow;
+                if (!entry.Signal)
+                    glow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty,
+                        new DoubleAnimation(0.25, 0.85, TimeSpan.FromSeconds(0.85))
+                        { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
+            }
+        }
+        entry.Status.Text = error ?? "";
+        entry.Status.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+        entry.Tile.ToolTip = error ?? (active
+            ? Details(workspacePaused ? "Tạm ngưng" : entry.Signal ? "Đang phát" : "Đang chạy khối", payload ?? "")
+            : null);
+    }
+
+    private void RefreshWorkspaceFeedback()
+    {
+        foreach (var (key, border) in renderedBlocks)
+            ApplyBlockHighlight(key, border);
+        foreach (var entry in runtimeTiles)
+            UpdateRuntimeTile(entry);
+        Connection.ToolTip = runtimeSignals.Count == 0 ? null
+            : string.Join("\n", runtimeSignals.Select(entry => $"{entry.Key} · {entry.Value ?? "Đang phát"}"));
+    }
+
+    private void ApplyBlockHighlight(string key, Border border)
+    {
+        var opacity = BlockHighlight(key);
+        if (opacity == 1 && actionHighlightKeys.Contains(key))
+        {
+            if (!border.HasAnimatedProperties)
+                border.BeginAnimation(OpacityProperty, new DoubleAnimation(0.35, 1, TimeSpan.FromSeconds(0.7))
+                { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
+        }
+        else
+        {
+            if (border.HasAnimatedProperties)
+                border.BeginAnimation(OpacityProperty, null);
+            border.Opacity = opacity;
+        }
+    }
 
     private static BlockColor MakeColor(int ink, int fill, int line)
     {
@@ -35,13 +193,81 @@ public partial class MainWindow
     {
         if (command is "newProgram" or "editProgram")
             programCategory = null;
-        return Exchange([["do", "blocks", command, row.ToString(CultureInfo.InvariantCulture)],
-            ["target", target.ToString(CultureInfo.InvariantCulture)]]);
+        return Exchange(ScenarioAdapter.WorkspaceCommand(command, row, target));
     }
 
     private IEnumerable<string[]> Blocks(string kind) => records.Where(record => record[0] == kind);
 
     private static int Index(string[] record) => int.Parse(record[1], CultureInfo.InvariantCulture);
+
+    private async Task ProbeBlock(string kind, int row, int target = 0, System.Text.Json.JsonElement? program = null, bool execute = false)
+    {
+        if (connection is null || busy)
+            return;
+        busy = true;
+        try
+        {
+            connection.GrantForeground();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var body = program.HasValue ? (object)new { kind, row, target, execute, program = program.Value }
+                : new { kind, row, target, execute };
+            var reply = await connection.SendAsync("TEST_BLOCK", body, timeout.Token);
+            ShowNotice(reply.GetProperty("message").GetString() ?? "");
+        }
+        catch (Exception ex) { ShowNotice(ex.Message, error: true); }
+        finally { busy = false; }
+    }
+
+    private Border AddBlockTools(Border tile, string? picker, int row, int target = 0, string? probe = null)
+    {
+        if (picker is not null && tile.Child is StackPanel stack && stack.Children[0] is Border { Child: Grid content })
+        {
+            var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var edit = content.Children.OfType<Button>().Single();
+            content.Children.Remove(edit);
+            Grid.SetColumn(tools, 2);
+            content.Children.Add(tools);
+            tools.Children.Add(TargetButton(() =>
+            {
+                connection?.GrantForeground();
+                return Exchange(ScenarioAdapter.WorkspaceCommand(picker, row, target).Rows, render: false, hide: true);
+            }));
+            tools.Children.Add(edit);
+        }
+        if (probe is not null)
+            AddProbeMenu(tile, () => ProbeBlock(probe, row, target),
+                probe == "action" ? () => ProbeBlock(probe, row, target, execute: true) : null);
+        return tile;
+    }
+
+    private Button TargetButton(Func<Task> action)
+    {
+        var button = BlockButton("⌖", action);
+        button.ToolTip = "Chọn trực tiếp trên cửa sổ đã khóa";
+        button.Margin = new Thickness(0, 0, 6, 0);
+        AutomationProperties.SetName(button, "Chụp nhanh tại chỗ");
+        return button;
+    }
+
+    private void AddProbeMenu(FrameworkElement tile, Func<Task> action, Func<Task>? execute = null)
+    {
+        var menu = new ContextMenu();
+        var item = new MenuItem { Header = "Chạy thử khối này" };
+        item.Click += async (_, _) => await action();
+        menu.Items.Add(item);
+        if (execute is not null)
+        {
+            var gesture = new MenuItem { Header = "Thử bấm hoặc kéo thật…" };
+            gesture.Click += async (_, _) =>
+            {
+                if (MessageBox.Show(this, "Thực hiện một thao tác trên cửa sổ đã khóa nếu điều kiện khớp?",
+                    "Chạy thử Action", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK)
+                    await execute();
+            };
+            menu.Items.Add(gesture);
+        }
+        tile.ContextMenu = menu;
+    }
 
     private void RenderBlocks()
     {
@@ -97,6 +323,7 @@ public partial class MainWindow
                 button.Foreground = color.Ink;
             }
             canvas.Children.Clear();
+            runtimeTiles.Clear();
             switch (blockSection)
             {
                 case "flow": RenderBlockFlow(canvas); break;
@@ -124,8 +351,9 @@ public partial class MainWindow
                     row[4].Length > 0 ? $"Nhóm {row[4]}" : "", row[7].Length > 0 ? $"Vùng {row[7]}" : "Toàn cửa sổ",
                     row[5] == "1" ? $"PNG {row[6]}" : $"OCR {row[6]}");
                 var order = steps.Length > 1 ? new BlockOrder("moveStep", stage[1], Index(row)) : null;
-                section.Children.Add(BlockTile(row[3], details, Blue, () => BlockCommand("editStep", Index(row)), order,
-                    position > 0 ? Index(steps[position - 1]) : 0, position + 1 < steps.Length ? Index(steps[position + 1]) : 0));
+                section.Children.Add(AddBlockTools(BlockTile(row[3], details, Blue, () => BlockCommand("editStep", Index(row)), order,
+                    position > 0 ? Index(steps[position - 1]) : 0, position + 1 < steps.Length ? Index(steps[position + 1]) : 0),
+                    "pickStep", Index(row), probe: "step"));
             }
         }
     }
@@ -167,19 +395,64 @@ public partial class MainWindow
             foreach (var row in rules[group[2]])
             {
                 var hasProgram = row[9] != "0";
-                children.Children.Add(BlockTile(row[2], Details(row[8] == "1" ? "Đang bật" : "Đã tắt", row[5],
+                var tile = TrackRuntimeTile(BlockTile(row[2], Details(row[8] == "1" ? "Đang bật" : "Đã tắt", row[5],
                     hasProgram ? $"{row[9]} khối" : ""), Violet,
                     () => BlockCommand(hasProgram ? "editProgram" : "editRule", Index(row)),
-                    verb: hasProgram ? "Ghép khối" : "Xem luật"));
+                    verb: hasProgram ? "Ghép khối" : "Xem luật"), row.Length > 10 ? row[10] : "");
+                AddSignalSocket((StackPanel)tile.Child, Index(row));
+                children.Children.Add(tile);
             }
             foreach (var child in groups.Where(row => row[3].Equals(group[2], StringComparison.OrdinalIgnoreCase)))
                 AddGroup(depth < 3 ? children : canvas, child, depth + 1);
         }
 
-        Border TransmitTile(string[] row) => BlockTile($"Transmit   {row[2]}",
-            Details(row[4], $"Vùng {row[6]}", row[5] == "1" ? $"PNG {row[7]}" : $"OCR {row[7]}",
-                row[8].Length > 0 ? $"Dừng khi nhận {row[8]}" : ""), Teal,
-            () => BlockCommand("editTransmit", Index(row)));
+        Border TransmitTile(string[] row)
+        {
+            var tile = TrackRuntimeTile(AddBlockTools(BlockTile($"Transmit   {row[2]}",
+                Details(row[4], $"Vùng {row[6]}", row[5] switch { "1" => $"PNG {row[7]}", "3" => $"RGB {row[7]}",
+                    "4" => "FindText v2", _ => $"OCR {row[7]}" },
+                    row[8].Length > 0 ? $"Dừng khi nhận {row[8]}" : ""), Teal,
+                () => BlockCommand("editTransmit", Index(row))), "pickTransmit", Index(row), probe: "transmit"), row[2], signal: true);
+            var source = BlockButton("⬡ Kéo tín hiệu", () => Task.CompletedTask);
+            source.HorizontalAlignment = HorizontalAlignment.Left;
+            source.IsEnabled = !running;
+            Point? origin = null;
+            source.PreviewMouseLeftButtonDown += (_, e) => origin = e.GetPosition(source);
+            source.PreviewMouseLeftButtonUp += (_, _) => origin = null;
+            source.PreviewMouseMove += (_, e) =>
+            {
+                if (origin is not Point start || e.LeftButton != MouseButtonState.Pressed
+                    || (e.GetPosition(source) - start).Length < SystemParameters.MinimumHorizontalDragDistance)
+                    return;
+                origin = null;
+                source.ReleaseMouseCapture();
+                DragDrop.DoDragDrop(source, new DataObject(SignalDragFormat, Index(row)), DragDropEffects.Copy);
+            };
+            ((StackPanel)tile.Child).Children.Add(source);
+            return tile;
+        }
+    }
+
+    private void AddSignalSocket(Panel host, int rule)
+    {
+        var socket = new Border { AllowDrop = true, Padding = new Thickness(6), Background = Brushes.Transparent,
+            Child = new TextBlock { Text = "⬡ Thả Transmit vào Điều kiện", Foreground = Brush("Muted") } };
+        socket.DragOver += (_, e) =>
+        {
+            var canDrop = !running && e.Data.GetDataPresent(SignalDragFormat, false);
+            e.Effects = canDrop ? DragDropEffects.Copy : DragDropEffects.None;
+            socket.Background = canDrop ? Brushes.Honeydew : Brushes.Transparent;
+            e.Handled = true;
+        };
+        socket.DragLeave += (_, _) => socket.Background = Brushes.Transparent;
+        socket.Drop += async (_, e) =>
+        {
+            socket.Background = Brushes.Transparent;
+            if (!running && e.Data.GetDataPresent(SignalDragFormat, false) && e.Data.GetData(SignalDragFormat, false) is int signal)
+                await BlockCommand("attachTransmit", rule, signal);
+            e.Handled = true;
+        };
+        host.Children.Add(socket);
     }
 
     private void RenderBlockRules(Panel canvas)
@@ -197,9 +470,11 @@ public partial class MainWindow
             var lane = BlockLane(canvas, "", Violet);
             var details = Details(row[8] == "1" ? "" : "Đã tắt", $"Nhóm {row[3]}", row[4], row[5],
                 row[6].Length > 0 ? $"Đích {row[6]}" : "", row[7].Length > 0 ? $"Sau {row[7]}" : "");
-            lane.Children.Add(BlockTile(row[2], Details(details, row[9] != "0" ? $"{row[9]} khối" : ""), Violet, () => BlockCommand("editRule", id),
+            lane.Children.Add(TrackRuntimeTile(AddBlockTools(BlockTile(row[2], Details(details, row[9] != "0" ? $"{row[9]} khối" : ""), Violet, () => BlockCommand("editRule", id),
                 rules.Length > 1 ? new BlockOrder("moveRule", "rules", id) : null,
-                position > 0 ? Index(rules[position - 1]) : 0, position + 1 < rules.Length ? Index(rules[position + 1]) : 0));
+                position > 0 ? Index(rules[position - 1]) : 0, position + 1 < rules.Length ? Index(rules[position + 1]) : 0),
+                row[5] == "Bấm ô" && row[6] != "auto" ? "pickRule" : null, id, probe: "action"),
+                row.Length > 10 ? row[10] : ""));
             var program = BlockButton("Ghép khối", () => BlockCommand("editProgram", id));
             AutomationProperties.SetName(program, $"Ghép khối {row[2]}");
             program.HorizontalAlignment = HorizontalAlignment.Left;
@@ -210,9 +485,12 @@ public partial class MainWindow
             foreach (var condition in conditions[row[1]])
             {
                 var number = int.Parse(condition[2], CultureInfo.InvariantCulture);
-                nested.Children.Add(BlockTile(condition[3], Details(condition[7] == "1" ? "" : "Đã tắt",
+                nested.Children.Add(TrackRuntimeTile(AddBlockTools(BlockTile(condition[3], Details(condition[7] == "1" ? "" : "Đã tắt",
                     condition[4], condition[5], condition[6].Length > 0 ? $"Khi nhận {condition[6]}" : ""),
-                    Violet, () => BlockCommand("editCondition", id, number)));
+                    Violet, () => BlockCommand("editCondition", id, number)),
+                    condition.Length > 8 && condition[8] is "1" or "2" or "3" or "4" or "5" or "10" or "11"
+                        && !condition[4].EndsWith('*') ? "pickCondition" : null, id, number, "condition"),
+                    row.Length > 10 ? $"condition/{row[10]}/{number}" : ""));
             }
         }
     }

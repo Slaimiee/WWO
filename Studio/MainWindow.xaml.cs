@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private string page = "control";
     private bool busy;
     private bool restoringCapture;
+    private Action<int, int>? pointPicked;
     private bool running;
     private bool closing;
     private TextBlock? boundStatus;
@@ -61,7 +62,12 @@ public partial class MainWindow : Window
             try
             {
                 connection = await PipeServerManager.StartAsync();
-                connection.EventReceived += message => Dispatcher.BeginInvoke(() => UpdateRuntimeHighlight(message));
+                connection.EventReceived += message =>
+                {
+                    var update = ScenarioAdapter.DecodeEvent(message);
+                    Dispatcher.BeginInvoke(() => ApplyWorkspaceEvent(update));
+                };
+                connection.Disconnected += () => Dispatcher.BeginInvoke(ClearWorkspaceFeedback);
                 if (closing)
                 {
                     connection.Dispose();
@@ -138,6 +144,8 @@ public partial class MainWindow : Window
 
     private Task ShowPage(string name) => Exchange([["view", name]]);
 
+    private Task Exchange(ScenarioAdapter.Request request) => Exchange(request.Rows, program: request.Program);
+
     private Task Command(string action, string? list = null, int? row = null, bool hide = false)
     {
         var index = row ?? (list is not null ? lists[list].SelectedIndex + 1 : 0);
@@ -148,7 +156,7 @@ public partial class MainWindow : Window
         return Exchange(request.ToArray(), hide: hide);
     }
 
-    private async Task Exchange(string[][] request, bool render = true, bool hide = false)
+    private async Task Exchange(string[][] request, bool render = true, bool hide = false, System.Text.Json.JsonElement? program = null)
     {
         if ((busy && !render) || closing || connection is null)
             return;
@@ -169,7 +177,7 @@ public partial class MainWindow : Window
         }
         try
         {
-            var response = await connection.RequestAsync(request);
+            var response = await connection.RequestAsync(new ScenarioAdapter.Request(request, program));
             if (closing)
                 return;
             if (render)
@@ -226,11 +234,19 @@ public partial class MainWindow : Window
             pause.Content = state[1] == "paused" ? "Tiếp tục" : "Tạm ngưng";
         if (restoringCapture && !capturing)
         {
-            if (page == "library")
-                ShowNotice(state[14]);
+            ShowNotice(state[14]);
             RestoreWindow();
-            if (page == "library")
-                _ = Dispatcher.InvokeAsync(async () => await ShowPage("library"), DispatcherPriority.Background);
+            var picked = pointPicked;
+            pointPicked = null;
+            if (picked is not null && state.Length > 15)
+            {
+                var point = state[15].Split(',');
+                if (point.Length == 2 && int.TryParse(point[0], CultureInfo.InvariantCulture, out var x)
+                    && int.TryParse(point[1], CultureInfo.InvariantCulture, out var y))
+                    picked(x, y);
+            }
+            if (page is "library" or "blocks")
+                _ = Dispatcher.InvokeAsync(async () => await ShowPage(page), DispatcherPriority.Background);
         }
     }
 
@@ -255,6 +271,8 @@ public partial class MainWindow : Window
         ProgramPane.Visibility = editingProgram ? Visibility.Visible : Visibility.Collapsed;
         ProgramPane.Children.Clear();
         renderedBlocks.Clear();
+        actionHighlightKeys.Clear();
+        runtimeTiles.Clear();
         var activePage = page switch { "step" => "setup", "transmit" => "groups", "rule" or "condition" => "rules",
             "program" => "blocks", _ => page };
         var definition = Pages.First(item => item.Key == activePage);

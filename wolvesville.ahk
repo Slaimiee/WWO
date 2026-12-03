@@ -748,7 +748,7 @@ class WolvesvilleMacro {
         return Format("Đã thêm biến thể {} cho {}. Tổng cộng {} mẫu.", number, file, samples.Length + 1)
     }
 
-    CaptureRegion(panel, report, save) {
+    CaptureRegion(panel, report, save, point := false, magnify := false) {
         Critical()
         if this.IsBusy()
             return
@@ -774,12 +774,18 @@ class WolvesvilleMacro {
             overlay := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale", "Kéo chọn ảnh mẫu")
             overlay.AddPicture("x0 y0 w" area.w " h" area.h, "HBITMAP:*" frozen.handle)
             overlay.SetFont("s10 cWhite", "Segoe UI")
-            hint := overlay.AddText("x8 y8 Background262626", "  Giữ chuột trái và kéo • Esc để hủy  ")
+            hint := overlay.AddText("x8 y8 Background262626", point ? "  Bấm một điểm • Esc để hủy  "
+                : "  Giữ chuột trái và kéo • Esc để hủy  ")
             lines := []
             Loop 4
                 lines.Push(overlay.AddText("x0 y0 w1 h1 Hidden Background00E5FF"))
+            zoom := magnify && area.w >= 24 && area.h >= 24
+                ? overlay.AddPicture("x0 y0 w120 h120 Hidden +Border") : 0
+            if zoom
+                zoom.Enabled := false
             this.capture := {overlay: overlay, frozen: frozen, area: area, lines: lines, hint: hint,
-                client: client, hwnd: hwnd, panel: panel, report: report, save: save, start: 0, focusLostAt: 0}
+                client: client, hwnd: hwnd, panel: panel, report: report, save: save, start: 0, focusLostAt: 0,
+                point: point, zoom: zoom, zoomAt: 0, zoomBitmap: 0}
             overlay.OnEvent("Escape", (*) => this.EndCapture("Đã hủy chọn vùng."))
             overlay.OnEvent("Close", (*) => this.EndCapture("Đã hủy chọn vùng."))
             overlay.Show(Format("x{} y{} w{} h{}", area.x, area.y, area.w, area.h))
@@ -822,7 +828,7 @@ class WolvesvilleMacro {
         overlay := capture.overlay.Hwnd
         if hwnd != overlay && !DllCall("IsChild", "Ptr", overlay, "Ptr", hwnd, "Int")
             return
-        if message != 0x0201 && !capture.start
+        if message != 0x0201 && !capture.start && !(message = 0x0200 && capture.zoom)
             return
         Critical()
         mouse := Buffer(4)
@@ -835,6 +841,20 @@ class WolvesvilleMacro {
         }
         x := Max(0, Min(capture.area.w - 1, NumGet(point, 0, "Int")))
         y := Max(0, Min(capture.area.h - 1, NumGet(point, 4, "Int")))
+        if message = 0x0200 && capture.zoom && A_TickCount - capture.zoomAt >= 40 {
+            capture.zoomAt := A_TickCount
+            try {
+                cropped := ScreenBitmap.Copy(24, 24, Max(0, Min(x - 12, capture.area.w - 24)),
+                    Max(0, Min(y - 12, capture.area.h - 24)), capture.frozen.handle)
+                capture.zoom.Value := "*w120 *h120 HBITMAP:*" cropped.handle
+                capture.zoomBitmap := cropped
+                capture.zoom.Move(x + 140 < capture.area.w ? x + 16 : Max(0, x - 136),
+                    y + 140 < capture.area.h ? y + 16 : Max(0, y - 136))
+                capture.zoom.Visible := true
+            }
+        }
+        if message = 0x0200 && !capture.start
+            return
         if message = 0x0201 {
             capture.start := {x: x, y: y}
             DllCall("SetCapture", "Ptr", overlay, "Ptr")
@@ -855,7 +875,9 @@ class WolvesvilleMacro {
         }
         capture.start := 0
         DllCall("ReleaseCapture")
-        if width < 8 || height < 8 {
+        if capture.point
+            left := x, top := y, width := height := 1
+        if !capture.point && (width < 8 || height < 8) {
             for line in capture.lines
                 line.Visible := false
             capture.hint.Text := "  Vùng quá nhỏ. Kéo lại ít nhất 8 × 8 điểm ảnh • Esc để hủy  "

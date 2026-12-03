@@ -27,44 +27,6 @@ public partial class MainWindow
     private sealed record ProgramTarget(string Number, string Name);
     private ProgramDrag? programDrag;
     private string? programCategory;
-    private readonly Dictionary<string, HashSet<string>> activeBlocks = new();
-    private readonly Dictionary<string, Border> renderedBlocks = new();
-    private readonly Dictionary<string, string> runtimeSignals = new();
-
-    private void UpdateRuntimeHighlight(System.Text.Json.JsonElement message)
-    {
-        var body = message.GetProperty("body");
-        var type = message.GetProperty("type").GetString();
-        if (type == "EVENT_RUN_STATE" && body.GetProperty("state").GetString() == "idle")
-        {
-            activeBlocks.Clear();
-            runtimeSignals.Clear();
-        }
-        else if (type == "EVENT_TX_UPDATE")
-        {
-            var signal = body.GetProperty("signalId").GetString()!;
-            var payload = body.GetProperty("payload");
-            if (body.GetProperty("active").GetBoolean())
-                runtimeSignals[signal] = payload.ValueKind == System.Text.Json.JsonValueKind.Null ? "Đang phát" : payload.ToString();
-            else
-                runtimeSignals.Remove(signal);
-        }
-        else if (type == "EVENT_BLOCK_ACTIVE")
-        {
-            var key = body.GetProperty("programId").GetString() + "/" + body.GetProperty("blockId").GetString();
-            var stack = body.GetProperty("stackId").GetString()!;
-            if (!activeBlocks.TryGetValue(key, out var stacks))
-                activeBlocks[key] = stacks = [];
-            if (body.GetProperty("state").GetString() == "entered")
-                stacks.Add(stack);
-            else
-                stacks.Remove(stack);
-        }
-        foreach (var (key, border) in renderedBlocks)
-            border.Opacity = activeBlocks.TryGetValue(key, out var stacks) && stacks.Count > 0 ? 1 : 0;
-        Connection.ToolTip = runtimeSignals.Count == 0 ? null : string.Join("\n", runtimeSignals.Select(entry => $"{entry.Key} · {entry.Value}"));
-    }
-
     private static readonly BlockColor Basic = MakeColor(0x155D9D, 0xE8F4FF, 0x1E88E5);
     private static readonly BlockColor Schedule = MakeColor(0x08678C, 0xE4F7FF, 0x03A9F4);
     private static readonly BlockColor LoopColor = MakeColor(0x27682B, 0xEAF8EA, 0x4CAF50);
@@ -104,6 +66,7 @@ public partial class MainWindow
         new("add", "cộng vào biến …", "BIẾN", Variables, "dem", "1"),
         new("expr:v", "giá trị biến", "BIẾN", Variables),
         new("action", "hành động của luật", "NÂNG CAO", Advanced),
+        new("expr:p", "tọa độ X, Y", "NÂNG CAO", Advanced, "@p0:n1:0n1:0"),
         new("log", "hiện trạng thái", "NÂNG CAO", Advanced, "Giá trị: $dem"),
         new("stop", "kết thúc chuỗi", "NÂNG CAO", Advanced),
         new("expr:s", "tín hiệu đang có", "NÂNG CAO", Advanced),
@@ -193,6 +156,19 @@ public partial class MainWindow
             bar.Children.Add(destination);
         }
         bar.Children.Add(save);
+        var json = new TextBox
+        {
+            FontFamily = new FontFamily("Consolas"), AcceptsReturn = true, AcceptsTab = true,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Visibility = Visibility.Collapsed
+        };
+        var jsonButton = new Button { Content = "Program editor · JSON" };
+        var sync = new Button { Content = "Sync → Khối" };
+        var cancelJson = new Button { Content = "Bỏ chỉnh JSON", Visibility = Visibility.Collapsed };
+        sync.Visibility = Visibility.Collapsed;
+        bar.Children.Add(jsonButton);
+        bar.Children.Add(sync);
+        bar.Children.Add(cancelJson);
         if (draft && choices.Length == 0)
             bar.Children.Add(new TextBlock { Text = "Tạo luật mới trong Khối macro để gắn chuỗi này.",
                 Foreground = Brush("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) });
@@ -208,6 +184,8 @@ public partial class MainWindow
         workspace.ColumnDefinitions.Add(new ColumnDefinition());
         Grid.SetRow(workspace, 1);
         ProgramPane.Children.Add(workspace);
+        Grid.SetRow(json, 1);
+        ProgramPane.Children.Add(json);
 
         var categories = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
         workspace.Children.Add(new Border { Child = new ScrollViewer
@@ -268,6 +246,9 @@ public partial class MainWindow
             stacks.Add(new ProgramStack(new Point(478, 46), [periodic]));
             Draw();
         };
+        jsonButton.Click += async (_, _) => await ToggleJson();
+        sync.Click += async (_, _) => await SyncJson();
+        cancelJson.Click += (_, _) => ShowCanvas();
         destination.SelectionChanged += (_, _) => UpdateSave();
         canvasScroll.SizeChanged += (_, _) => Draw();
         canvas.AllowDrop = true;
@@ -359,7 +340,7 @@ public partial class MainWindow
                     "add" => "cộng vào dem giá trị 1",
                     _ => template.Title
                 };
-                button.Content = (expression ? "◀  " : "") + display;
+                button.Content = (expression ? IsBooleanExpression(template.Kind[^1]) ? "⬡  " : "⬭  " : "") + display;
                 AutomationProperties.SetName(button, template.Title);
                 button.Background = template.Color.Ink;
                 button.BorderBrush = template.Color.Ink;
@@ -431,20 +412,18 @@ public partial class MainWindow
             }
         }
 
-        Task Save()
+        List<string[]> CurrentRows()
         {
-            var target = destination.SelectedItem as ProgramTarget;
-            List<string[]> message = running && !draft && program.Length > 4
-                ? [["draft", program[4]]] : [["do", "program", "save", target?.Number ?? "0"]];
+            List<string[]> nodesToSave = [];
             foreach (var stack in stacks)
                 Write(stack.Nodes, 0, false, stack.Position);
-            return Exchange(message.ToArray());
+            return nodesToSave;
 
             void Write(List<ProgramNode> nodes, int depth, bool otherwise, Point? position = null)
             {
                 foreach (var node in nodes)
                 {
-                    message.Add(["node", depth.ToString(CultureInfo.InvariantCulture), otherwise ? "1" : "0",
+                    nodesToSave.Add(["node", depth.ToString(CultureInfo.InvariantCulture), otherwise ? "1" : "0",
                         node.Kind, .. node.Values, position?.X.ToString("0", CultureInfo.InvariantCulture) ?? "",
                         position?.Y.ToString("0", CultureInfo.InvariantCulture) ?? "", node.Id]);
                     position = null;
@@ -454,9 +433,95 @@ public partial class MainWindow
             }
         }
 
+        Task Save()
+        {
+            var target = destination.SelectedItem as ProgramTarget;
+            var draftRuleId = running && !draft && program.Length > 4 ? program[4] : null;
+            return Exchange(ScenarioAdapter.ProgramCommand(target?.Number ?? "0", draftRuleId, CurrentRows()));
+        }
+
+        Task ToggleJson()
+        {
+            if (json.Visibility == Visibility.Visible)
+                return SyncJson();
+            try
+            {
+                json.Text = System.Text.Json.JsonSerializer.Serialize(ScenarioAdapter.ProgramTree(CurrentRows()),
+                    new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                workspace.Visibility = Visibility.Collapsed;
+                json.Visibility = sync.Visibility = cancelJson.Visibility = Visibility.Visible;
+                jsonButton.Visibility = save.Visibility = Visibility.Collapsed;
+                example.Visibility = Visibility.Collapsed;
+                json.Focus();
+            }
+            catch (Exception ex) { ShowNotice(ex.Message, error: true); }
+            return Task.CompletedTask;
+        }
+
+        void ShowCanvas()
+        {
+            json.Visibility = sync.Visibility = cancelJson.Visibility = Visibility.Collapsed;
+            workspace.Visibility = jsonButton.Visibility = save.Visibility = example.Visibility = Visibility.Visible;
+        }
+
+        async Task SyncJson()
+        {
+            if (connection is null)
+                return;
+            sync.IsEnabled = false;
+            cancelJson.IsEnabled = false;
+            json.IsReadOnly = true;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json.Text,
+                    new System.Text.Json.JsonDocumentOptions { MaxDepth = 96, AllowDuplicateProperties = false });
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var reply = await connection.SendAsync("VALIDATE_PROGRAM", new { program = doc.RootElement }, timeout.Token);
+                var rebuilt = new List<ProgramStack>();
+                var ancestors = new List<ProgramNode>();
+                foreach (var row in reply.GetProperty("program").EnumerateArray())
+                {
+                    string Get(string key) => row.TryGetProperty(key, out var v) ? v.ToString() : "";
+                    var depth = row.GetProperty("depth").GetInt32();
+                    var node = new ProgramNode(Get("kind"), Get("a"), Get("b"), Get("c")) { Id = Get("id") };
+                    if (depth == 0 && (rebuilt.Count == 0 || Get("x").Length > 0))
+                        rebuilt.Add(new ProgramStack(new Point(int.Parse(Get("x"), CultureInfo.InvariantCulture),
+                            int.Parse(Get("y"), CultureInfo.InvariantCulture)), []));
+                    var owner = depth == 0 ? rebuilt[^1].Nodes
+                        : Get("branch") == "1" ? ancestors[depth - 1].Otherwise : ancestors[depth - 1].Children;
+                    owner.Add(node);
+                    ancestors.RemoveRange(depth, ancestors.Count - depth);
+                    ancestors.Add(node);
+                }
+                stacks.Clear();
+                stacks.AddRange(rebuilt);
+                keys.Clear();
+                if (program.Length > 4)
+                    foreach (var stack in stacks)
+                        IndexNodes(stack.Nodes);
+                CollectVariables(stacks.SelectMany(stack => stack.Nodes));
+                ShowCanvas();
+                Draw();
+                ShowNotice("Đã đồng bộ JSON vào workspace. Bấm Lưu khối để ghi lại.");
+            }
+            catch (Exception ex) { ShowNotice(ex.Message, error: true); }
+            finally { sync.IsEnabled = cancelJson.IsEnabled = true; json.IsReadOnly = false; }
+
+            void IndexNodes(IEnumerable<ProgramNode> nodes)
+            {
+                foreach (var node in nodes)
+                {
+                    keys[node] = $"{program[4]}/{node.Id}";
+                    IndexNodes(node.Children);
+                    IndexNodes(node.Otherwise);
+                }
+            }
+        }
+
         void Draw()
         {
             renderedBlocks.Clear();
+            actionHighlightKeys.Clear();
             content.Children.Clear();
             stacks.RemoveAll(stack => stack.Nodes.Count == 0);
             empty.Visibility = stacks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -597,6 +662,15 @@ public partial class MainWindow
                 case "ifCompare":
                     Input(0, "Vế trái"); Input(1, "Toán tử", ["=", "!=", ">", ">=", "<", "<="]); Input(2, "Vế phải"); break;
                 case "log": Input(0, "Nội dung", width: 250); break;
+                case "action":
+                    Input(0, "Thao tác", ["", "click", "swipe"], labels: ["Theo luật", "Click", "Swipe"]);
+                    if (node.Values[0].Length > 0)
+                    {
+                        Coordinate(1, node.Values[0] == "swipe" ? "Điểm đầu" : "Điểm bấm");
+                        if (node.Values[0] == "swipe")
+                            Coordinate(2, "Điểm cuối");
+                    }
+                    break;
             }
             if (values.Children.Count > 0)
                 panel.Children.Add(values);
@@ -619,11 +693,47 @@ public partial class MainWindow
             {
                 var highlight = new Border { BorderBrush = Brushes.Gold, BorderThickness = new Thickness(3),
                     CornerRadius = new CornerRadius(6), IsHitTestVisible = false,
-                    Opacity = activeBlocks.TryGetValue(key, out var stacks) && stacks.Count > 0 ? 1 : 0 };
+                    Opacity = BlockHighlight(key) };
                 marked.Children.Add(highlight);
                 renderedBlocks[key] = highlight;
+                if (node.Kind == "action")
+                    actionHighlightKeys.Add(key);
+                ApplyBlockHighlight(key, highlight);
             }
-            return new Border { Child = marked };
+            var card = new Border { Child = marked };
+            if (node.Kind == "action" && program.Length > 5 && int.TryParse(program[5], out var ruleIndex))
+                AddProbeMenu(card, () => TestAction(false), () => TestAction(true));
+            return card;
+
+            Task TestAction(bool execute)
+            {
+                try
+                {
+                    var tree = ScenarioAdapter.ProgramTree([["node", "0", "0", node.Kind, .. node.Values, "24", "22", node.Id]]);
+                    return ProbeBlock("action", int.Parse(program[5], CultureInfo.InvariantCulture), program: tree, execute: execute);
+                }
+                catch (Exception ex) { ShowNotice(ex.Message, error: true); return Task.CompletedTask; }
+            }
+
+            void Coordinate(int index, string label)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                var expression = node.Values[index].Length == 0 ? "@p0:n1:0n1:0" : node.Values[index];
+                row.Children.Add(ExpressionField(label, Expression.Decode(expression), change => node.Values[index] = change.Encode(), 'p'));
+                row.Children.Add(TargetButton(async () =>
+                {
+                    connection?.GrantForeground();
+                    pointPicked = (x, y) =>
+                    {
+                        var point = new Expression('p', "", new Expression('n', x.ToString(CultureInfo.InvariantCulture)),
+                            new Expression('n', y.ToString(CultureInfo.InvariantCulture)));
+                        node.Values[index] = point.Encode();
+                        Draw();
+                    };
+                    await Exchange(ScenarioAdapter.WorkspaceCommand("pickPoint", 0, 0).Rows, render: false, hide: true);
+                }));
+                values.Children.Add(row);
+            }
 
             void Socket(int index, string label, char accepted) =>
                 values.Children.Add(ExpressionField(label, Expression.Decode(node.Values[index], accepted == '*' ? 'n' : accepted),
@@ -644,7 +754,15 @@ public partial class MainWindow
                     selector.SelectionChanged += (_, _) =>
                     {
                         if (selector.SelectedIndex >= 0)
+                        {
                             node.Values[index] = choices[selector.SelectedIndex];
+                            if (node.Kind == "action")
+                            {
+                                node.Values[1] = node.Values[0].Length > 0 ? "@p0:n1:0n1:0" : "";
+                                node.Values[2] = node.Values[0] == "swipe" ? "@p0:n1:0n1:0" : "";
+                                Dispatcher.BeginInvoke(Draw);
+                            }
+                        }
                     };
                     if (editable)
                         selector.LostKeyboardFocus += (_, _) => node.Values[index] = selector.Text;
@@ -675,7 +793,10 @@ public partial class MainWindow
         FrameworkElement ExpressionField(string label, Expression expression, Action<Expression> change, char accepted)
         {
             var content = new StackPanel();
-            content.Children.Add(new TextBlock { Text = label, Foreground = Brush("Muted") });
+            var heading = new StackPanel { Orientation = Orientation.Horizontal };
+            heading.Children.Add(Connector(accepted == 'b'));
+            heading.Children.Add(new TextBlock { Text = label, Foreground = Brush("Muted") });
+            content.Children.Add(heading);
             var tile = new Border { Child = content, Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 2, 5, 2),
                 Background = Brushes.White, BorderBrush = Logic.Line, BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9), AllowDrop = true, MinWidth = 69 };
@@ -710,6 +831,12 @@ public partial class MainWindow
                 case 's':
                     Pick(signals);
                     break;
+                case 'p':
+                    var coordinates = new WrapPanel();
+                    coordinates.Children.Add(Child(0, "X"));
+                    coordinates.Children.Add(Child(1, "Y"));
+                    content.Children.Add(coordinates);
+                    break;
                 case 'c' or 'j' or '!':
                     var row = new WrapPanel();
                     if (expression.Kind is 'c' or 'j') {
@@ -730,18 +857,15 @@ public partial class MainWindow
             }
             return tile;
 
-            bool CanUse(DragEventArgs e) => programDrag?.Expression is { } candidate &&
-                e.Data.GetDataPresent(ProgramDragFormat, false) && (accepted == '*' || candidate.Kind == 'v'
-                    || (accepted == 'n' && candidate.Kind is 'n' or 'e')
-                    || (accepted == 'b' && candidate.Kind is 'b' or 'j' or 'c' or '!' or 's')
-                    || accepted == candidate.Kind);
+            bool CanUse(DragEventArgs e) => programDrag?.Expression is { } candidate
+                && e.Data.GetDataPresent(ProgramDragFormat, false) && AcceptsExpression(accepted, candidate.Kind);
 
             FrameworkElement Child(int index, string childLabel) => ExpressionField(childLabel, expression.Operands[index],
                 replacement =>
                 {
                     expression.Operands[index] = replacement;
                     change(expression);
-                }, expression.Kind == 'c' ? '*' : 'b');
+                }, expression.Kind == 'c' ? '*' : expression.Kind == 'p' ? 'n' : 'b');
 
             void Pick(string[] options, string[]? labels = null, Panel? target = null)
             {
@@ -759,6 +883,22 @@ public partial class MainWindow
             }
         }
     }
+
+    private static bool IsBooleanExpression(char kind) => kind is 'b' or 'j' or 'c' or '!' or 's';
+
+    private static bool AcceptsExpression(char socket, char kind) => socket switch
+    {
+        'b' => IsBooleanExpression(kind),
+        'n' => kind is 'n' or 'e' or 'v',
+        '*' => kind != 'p',
+        _ => socket == kind
+    };
+
+    private static Shape Connector(bool boolean) => boolean
+        ? new Polygon { Points = new PointCollection([new(0, 5), new(4, 0), new(12, 0), new(16, 5), new(12, 10), new(4, 10)]),
+            Fill = Brushes.MediumSeaGreen, Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center }
+        : new Ellipse { Width = 16, Height = 10, Fill = Brushes.SteelBlue, Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center };
 
     private static bool IsContainer(string kind) => kind is "repeat" or "ifSignal" or "ifCompare" or "forever" or "every"
         or "while" or "count" or "each" or "when" or "onSignal" or "ifExpr" or "ifElse" or "ifNumber" or "ifText";

@@ -99,10 +99,28 @@
             case "waitSeconds", "every":
                 this.ValidateNumber(item.a)
             case "while", "untilExpr", "when", "ifExpr", "ifElse", "ifNumber", "ifText":
-                this.expressions.Parse(item.a)
-            case "log", "action", "stop", "forever", "break":
+                condition := this.expressions.Parse(item.a)
+                if !RegExMatch(condition.kind, "^[bjc!sv]$")
+                    throw Error("Khe điều kiện cần biểu thức đúng/sai.")
+            case "action":
+                if !RegExMatch(item.a, "^(?:|click|swipe)$")
+                    throw Error("Kiểu thao tác khối không hợp lệ.")
+                if item.a
+                    this.ValidatePoint(item.b)
+                if item.a = "swipe"
+                    this.ValidatePoint(item.c)
+            case "log", "stop", "forever", "break":
             default: throw Error("Kiểu khối không hợp lệ.")
         }
+    }
+
+    ValidatePoint(value) {
+        point := this.expressions.Parse(value)
+        if point.kind != "p"
+            throw Error("Click và Swipe cần tọa độ X, Y.")
+        for operand in point.operands
+            if !RegExMatch(operand.kind, "^[nev]$")
+                throw Error("X và Y phải là biểu thức số.")
     }
 
     ValidateNumber(value) {
@@ -264,6 +282,12 @@
                     now := this.rules.Evaluate(rule, hwnd, client, cache, excluded)
                     if !now || now.slot != session.action.slot || now.signal != session.action.signal
                         throw Error("Điều kiện hoặc mục tiêu của luật đã thay đổi.")
+                    if node.a {
+                        if rule.action != 1 || !this.rules.PerformGesture(rule, now, node.a, this.Value(node.b, session),
+                            node.a = "swipe" ? this.Value(node.c, session) : 0, hwnd, client)
+                            throw Error("Tọa độ phải nằm trong vùng bấm mà luật đã xác nhận.")
+                        return true
+                    }
                     if rule.action = 2 {
                         this.Emit(rule.name, now)
                     } else {
