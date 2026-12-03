@@ -35,8 +35,8 @@ public partial class MainWindow
     private static readonly BlockColor Advanced = MakeColor(0x51318E, 0xF3ECFD, 0x5E35B1);
     private static readonly (string Name, string Icon, BlockColor Color)[] Categories =
     [
-        ("CƠ BẢN", "◈", Basic), ("LẬP LỊCH", "◷", Schedule), ("VÒNG LẶP", "↻", LoopColor),
-        ("LOGIC", "◇", Logic), ("BIẾN", "▣", Variables), ("NÂNG CAO", "✦", Advanced)
+        ("CƠ BẢN", "◈", Basic), ("SỰ KIỆN / TÍN HIỆU", "◷", Schedule), ("VÒNG LẶP", "↻", LoopColor),
+        ("LOGIC", "◇", Logic), ("BIẾN / BIỂU THỨC", "▣", Variables), ("HÀNH ĐỘNG", "✦", Advanced)
     ];
 
     private static readonly ProgramTemplate[] ProgramTemplates =
@@ -46,9 +46,10 @@ public partial class MainWindow
         new("waitSeconds", "tạm dừng … giây", "CƠ BẢN", Basic, "1"),
         new("untilExpr", "chờ cho đến khi", "CƠ BẢN", Basic, "@b1:0"),
         new("expr:e", "thời gian chạy (milli giây)", "CƠ BẢN", Basic),
-        new("when", "mỗi khi", "LẬP LỊCH", Schedule, "@b1:0"),
-        new("emit", "gửi ra thông điệp", "LẬP LỊCH", Schedule),
-        new("onSignal", "khi nhận thông điệp", "LẬP LỊCH", Schedule),
+        new("when", "mỗi khi", "SỰ KIỆN / TÍN HIỆU", Schedule, "@b1:0"),
+        new("emit", "gửi ra thông điệp", "SỰ KIỆN / TÍN HIỆU", Schedule),
+        new("onSignal", "khi nhận thông điệp", "SỰ KIỆN / TÍN HIỆU", Schedule),
+        new("expr:s", "tín hiệu đang có", "SỰ KIỆN / TÍN HIỆU", Schedule),
         new("repeat", "lặp lại … lần", "VÒNG LẶP", LoopColor, "10"),
         new("while", "lặp lại trong khi / cho đến khi", "VÒNG LẶP", LoopColor, "@b1:0", "while"),
         new("count", "đếm theo biến", "VÒNG LẶP", LoopColor, "i", "1", "@r0:n2:10n1:1"),
@@ -62,17 +63,16 @@ public partial class MainWindow
         new("expr:j", "… và / hoặc …", "LOGIC", Logic, "@j3:andb1:1b1:0"),
         new("expr:!", "không …", "LOGIC", Logic, "@!0:b1:0"),
         new("expr:b", "đúng / sai", "LOGIC", Logic, "@b1:1"),
-        new("set", "cho biến … bằng …", "BIẾN", Variables, "dem", "0"),
-        new("add", "cộng vào biến …", "BIẾN", Variables, "dem", "1"),
-        new("expr:v", "giá trị biến", "BIẾN", Variables),
-        new("action", "hành động của luật", "NÂNG CAO", Advanced),
-        new("expr:p", "tọa độ X, Y", "NÂNG CAO", Advanced, "@p0:n1:0n1:0"),
-        new("log", "hiện trạng thái", "NÂNG CAO", Advanced, "Giá trị: $dem"),
-        new("stop", "kết thúc chuỗi", "NÂNG CAO", Advanced),
-        new("expr:s", "tín hiệu đang có", "NÂNG CAO", Advanced),
-        new("expr:n", "số nguyên", "NÂNG CAO", Advanced, "0"),
-        new("expr:t", "văn bản", "NÂNG CAO", Advanced),
-        new("expr:l", "danh sách", "NÂNG CAO", Advanced, "1,2,3"),
+        new("set", "cho biến … bằng …", "BIẾN / BIỂU THỨC", Variables, "dem", "0"),
+        new("add", "cộng vào biến …", "BIẾN / BIỂU THỨC", Variables, "dem", "1"),
+        new("expr:v", "giá trị biến", "BIẾN / BIỂU THỨC", Variables),
+        new("action", "Click / Swipe", "HÀNH ĐỘNG", Advanced),
+        new("expr:p", "tọa độ X, Y", "HÀNH ĐỘNG", Advanced, "@p0:n1:0n1:0"),
+        new("log", "hiện trạng thái", "HÀNH ĐỘNG", Advanced, "Giá trị: $dem"),
+        new("stop", "kết thúc chuỗi", "HÀNH ĐỘNG", Advanced),
+        new("expr:n", "số nguyên", "BIẾN / BIỂU THỨC", Variables, "0"),
+        new("expr:t", "văn bản", "BIẾN / BIỂU THỨC", Variables),
+        new("expr:l", "danh sách", "BIẾN / BIỂU THỨC", Variables, "1,2,3"),
         new("wait", "tạm dừng (ms)", "", Basic),
         new("waitSignal", "chờ tín hiệu", "", Schedule),
         new("ifSignal", "nếu có tín hiệu", "", Logic),
@@ -83,6 +83,7 @@ public partial class MainWindow
     {
         var program = records.First(row => row[0] == "program");
         var availableSignals = records.First(row => row[0] == "signals").Skip(1).ToArray();
+        var regionNames = records.FirstOrDefault(row => row[0] == "programRegions")?.Skip(1).ToArray() ?? [];
         var tree = new List<ProgramNode>();
         var parents = new List<ProgramNode>();
         var keys = new Dictionary<ProgramNode, string>();
@@ -169,6 +170,7 @@ public partial class MainWindow
         bar.Children.Add(jsonButton);
         bar.Children.Add(sync);
         bar.Children.Add(cancelJson);
+        bar.Children.Add(TourMenuButton());
         if (draft && choices.Length == 0)
             bar.Children.Add(new TextBlock { Text = "Tạo luật mới trong Khối macro để gắn chuỗi này.",
                 Foreground = Brush("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) });
@@ -307,12 +309,12 @@ public partial class MainWindow
                 return;
             palette.Children.Add(new TextBlock { Text = programCategory, FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(1, 2, 0, 11) });
-            if (programCategory == "BIẾN")
+            if (programCategory == "BIẾN / BIỂU THỨC")
                 palette.Children.Add(BlockButton("Tạo biến…", () => { CreateVariable(); return Task.CompletedTask; }));
             string? heading = null;
             foreach (var template in ProgramTemplates.Where(item => item.Category == programCategory))
             {
-                if (programCategory == "LẬP LỊCH" && (heading is null || template.Kind == "emit")) {
+                if (programCategory == "SỰ KIỆN / TÍN HIỆU" && (heading is null || template.Kind == "emit")) {
                     heading = template.Kind == "emit" ? "Theo thông điệp" : "Theo sự kiện";
                     palette.Children.Add(new TextBlock { Text = heading, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 7, 0, 5) });
                 }
@@ -347,6 +349,10 @@ public partial class MainWindow
                 button.Foreground = Brushes.White;
                 button.HorizontalContentAlignment = HorizontalAlignment.Left;
                 button.ToolTip = expression ? "Kéo vào ô ghép" : "Kéo vào workspace hoặc bấm để thêm";
+                GiveHelp(button, template.Title, expression ? "Kéo vào khe có kiểu dữ liệu tương ứng."
+                    : "Đưa khối vào chuỗi lệnh đang thiết kế.",
+                    expression ? "Đưa khối đúng/sai vào khe lục giác của Nếu."
+                    : $"Kéo {template.Title} vào vùng làm việc để thêm vào chương trình.");
                 AttachDrag(button, () => new ProgramDrag(Create(), null, expression
                     ? template.A.StartsWith('@') ? Expression.Decode(template.A)
                         : new Expression(template.Kind[^1], template.Kind[^1] == 'v' ? variables.First() : template.Kind[^1] == 's' ? signals[0] : template.A)
@@ -614,6 +620,8 @@ public partial class MainWindow
                 Padding = new Thickness(0, 0, 8, 0), Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center
             };
             DockPanel.SetDock(grip, Dock.Left);
+            GiveHelp(grip, "⠿ — Kéo khối", "Di chuyển khối sang vị trí hoặc chuỗi khác.",
+                "Kéo khối Log xuống dưới khối Nếu để thay đổi thứ tự.");
             header.Children.Add(grip);
             AttachDrag(grip, () => new ProgramDrag(node, owner));
             var title = new TextBlock
@@ -701,6 +709,9 @@ public partial class MainWindow
                 ApplyBlockHighlight(key, highlight);
             }
             var card = new Border { Child = marked };
+            GiveHelp(card, template.Title, "Chỉnh tham số hoặc nối khối tiếp theo vào chuỗi lệnh.",
+                node.Kind == "action" ? "Chọn Click, rồi dùng Chọn vùng để lấy tọa độ."
+                    : "Kéo khối vào nhánh phù hợp rồi bấm Lưu khối.");
             if (node.Kind == "action" && program.Length > 5 && int.TryParse(program[5], out var ruleIndex))
                 AddProbeMenu(card, () => TestAction(false), () => TestAction(true));
             return card;
@@ -832,6 +843,17 @@ public partial class MainWindow
                     Pick(signals);
                     break;
                 case 'p':
+                    var regionPicker = new ComboBox { ItemsSource = new[] { "Toàn vùng client" }.Concat(regionNames),
+                        SelectedIndex = expression.Value.Length == 0 ? 0 : Array.IndexOf(regionNames, expression.Value) + 1,
+                        ToolTip = "Vùng gốc của tọa độ X/Y" };
+                    regionPicker.SelectionChanged += (_, _) =>
+                    {
+                        if (regionPicker.SelectedIndex < 0)
+                            return;
+                        expression.Value = regionPicker.SelectedIndex == 0 ? "" : regionNames[regionPicker.SelectedIndex - 1];
+                        change(expression);
+                    };
+                    content.Children.Add(Pill(regionPicker));
                     var coordinates = new WrapPanel();
                     coordinates.Children.Add(Child(0, "X"));
                     coordinates.Children.Add(Child(1, "Y"));

@@ -105,6 +105,8 @@
     Edit(index) {
         if this.editor || this.macro.IsBusy()
             return
+        if !this.HasOwnProp("editPane")
+            this.BuildEditor(this.macro.manager.gui)
         if !index
             this.Deselect()
         step := index ? this.steps[index] : {label: "", file: "", stage: 1,
@@ -154,11 +156,9 @@
         panel.AddText("x421 y96", "Chọn nhanh ảnh PNG")
         this.imagePicker := panel.AddListBox("x421 y120 w388 h150", [])
         this.imagePicker.OnEvent("Change", (control, *) => control.Value ? this.file.Value := control.Text : "")
-        WolvesvilleLists.Register(this.imagePicker)
         panel.AddText("x421 y286", "Chọn nhanh vùng")
         this.regionPicker := panel.AddListBox("x421 y309 w388 h150", [])
         this.regionPicker.OnEvent("Change", (control, *) => control.Value ? this.region.Value := control.Text : "")
-        WolvesvilleLists.Register(this.regionPicker)
         WolvesvilleLine(panel, 30, 476, 779)
         panel.AddButton("x30 y492 w115", "Lưu bước").OnEvent("Click", (*) => this.Commit(this.editIndex))
         panel.AddButton("x156 y492 w115", "Quay lại").OnEvent("Click", (*) => this.Close())
@@ -274,14 +274,14 @@
             if step.region && !this.macro.rules.regions.Has(step.region) {
                 if step.stage > 3
                     continue
-                throw Error("Bước " step.label " thiếu vùng " step.region ". Mở Vùng và ảnh để vẽ lại.")
+                throw Error("Bước " step.label " thiếu vùng " step.region ". Dùng Cài đặt nhanh để khoanh vùng.")
             }
             if step.source = 1 {
                 samples := this.macro.LoadSamples(step.file)
                 if !samples.Length {
                     if step.stage > 3
                         continue
-                    throw Error("Bước " step.label " thiếu " step.file ". Mở Vùng và ảnh để chụp mẫu.")
+                    throw Error("Bước " step.label " thiếu " step.file ". Dùng Cài đặt nhanh để chụp mẫu.")
                 }
                 this.templates[index] := samples
             }

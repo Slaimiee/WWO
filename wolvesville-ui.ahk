@@ -38,78 +38,6 @@ WolvesvilleFill(list, values) {
         list.Add(values)
 }
 
-class WolvesvilleLists {
-    static lists := Map()
-
-    static Register(control, onClear := 0, onQuickEdit := 0, checkboxes := false) {
-        if !this.lists.Count {
-            OnMessage(0x0201, ObjBindMethod(this, "Mouse"))
-            OnMessage(0x0203, ObjBindMethod(this, "Mouse"))
-        }
-        this.lists[control.Hwnd] := {control: control, clear: onClear, edit: onQuickEdit,
-            checks: checkboxes, lastRow: 0, lastClick: 0}
-    }
-
-    static Mouse(wParam, lParam, message, hwnd) {
-        if !this.lists.Has(hwnd)
-            return
-        entry := this.lists[hwnd]
-        control := entry.control
-        x := (lParam << 48) >> 48
-        y := (lParam << 32) >> 48
-        if control is Gui.ListView {
-            hit := Buffer(24, 0)
-            NumPut("Int", x, "Int", y, hit)
-            row := DllCall("SendMessageW", "Ptr", hwnd, "UInt", 0x1039, "Ptr", 0, "Ptr", hit, "Int") + 1
-            if !row || (entry.checks && NumGet(hit, 8, "UInt") & 8)
-                return
-            selected := control.GetNext()
-        } else {
-            hit := DllCall("SendMessageW", "Ptr", hwnd, "UInt", 0x01A9, "Ptr", 0, "Ptr", lParam, "UInt")
-            if hit >> 16
-                return
-            row := (hit & 0xFFFF) + 1
-            rect := Buffer(16)
-            if DllCall("SendMessageW", "Ptr", hwnd, "UInt", 0x0198, "Ptr", row - 1, "Ptr", rect, "Ptr") = -1
-                || y < NumGet(rect, 4, "Int") || y >= NumGet(rect, 12, "Int")
-                return
-            selected := control.Value
-        }
-        if entry.edit {
-            now := A_TickCount
-            if entry.lastRow = row && now - entry.lastClick <= 250 {
-                entry.lastRow := 0
-                if control is Gui.ListView
-                    control.Modify(row, "Select Focus")
-                else
-                    control.Choose(row)
-                SetTimer(() => entry.edit.Call(row), -1)
-                return 0
-            }
-            entry.lastRow := row
-            entry.lastClick := now
-        }
-        if selected = row {
-            if control is Gui.ListView
-                control.Modify(row, "-Select -Focus")
-            else
-                control.Choose(0)
-            if entry.clear
-                entry.clear.Call()
-            return 0
-        }
-        if entry.edit && message = 0x0203 {
-            if control is Gui.ListView
-                control.Modify(row, "Select Focus")
-            else
-                control.Choose(row)
-            if entry.clear
-                entry.clear.Call()
-            return 0
-        }
-    }
-}
-
 class WolvesvilleLibrary {
     __New(macro, panel) {
         this.macro := macro
@@ -119,8 +47,6 @@ class WolvesvilleLibrary {
         this.regions := panel.AddListBox("x438 y83 w371 h246", [])
         this.images.OnEvent("Change", (*) => this.PickImage())
         this.regions.OnEvent("Change", (*) => this.PickRegion())
-        WolvesvilleLists.Register(this.images, (*) => this.file.Value := "")
-        WolvesvilleLists.Register(this.regions, (*) => this.name.Value := "")
         WolvesvilleLine(panel, 30, 344, 779)
         panel.AddText("x30 y361 w370", "Tên ảnh dùng để chụp hoặc quét thử")
         this.file := WolvesvilleEdit(panel, "x30 y385 w371", "Ví dụ abc.png trong Resources")

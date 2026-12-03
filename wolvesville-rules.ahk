@@ -36,7 +36,6 @@
         panel := this.panel := WolvesvillePane(window)
         panel.AddText("x30 y55 w779", "Luật theo thứ tự ưu tiên")
         this.ruleList := panel.AddListView("x30 y82 w779 h352 -Multi", ["Luật", "Nhóm", "Bật", "Hành động", "Logic"])
-        WolvesvilleLists.Register(this.ruleList, , ObjBindMethod(this, "EditRule"))
         for column, width in [255, 139, 60, 203, 96]
             this.ruleList.ModifyCol(column, width)
         panel.AddButton("x30 y448 w122", "+ Thêm luật").OnEvent("Click", (*) => this.EditRule(0))
@@ -46,8 +45,6 @@
         panel.AddButton("x+8 yp w83", "Xuống").OnEvent("Click", (*) => this.MoveRule(1))
         WolvesvilleLine(panel, 30, 494, 779)
         this.status := panel.AddText("x30 y523 w779 r3", "Chọn nhóm, đặt điều kiện rồi chọn hành động của luật. Một luật có thể nhận Transmit.")
-        this.BuildRuleEditor(window)
-        this.BuildConditionEditor(window)
         this.Refresh()
     }
 
@@ -91,6 +88,8 @@
             this.status.Text := "Tạo một nhóm trước khi thêm luật."
             return
         }
+        if !this.HasOwnProp("rulePane")
+            this.BuildRuleEditor(this.macro.manager.gui)
         rule := index ? this.rules[index] : {name: "", mode: 1, target: "auto", after: "",
             once: 0, skill: 0, opening: 0, exclude: 0, group: "In-match", action: 1, enabled: 1, conditions: []}
         this.draft := rule.conditions.Clone()
@@ -136,7 +135,6 @@
         editor.AddText("x407 y97", "Điều kiện")
         this.mode := editor.AddDropDownList("x711 y92 w98 Choose1", this.modes)
         this.conditionsList := editor.AddListView("x407 y120 w402 h254 -Multi", ["Điều kiện", "Vùng", "Giá trị"])
-        WolvesvilleLists.Register(this.conditionsList, , ObjBindMethod(this, "EditCondition"))
         for column, width in [128, 82, 161]
             this.conditionsList.ModifyCol(column, width)
         editor.AddButton("x407 y386 w126", "+ Điều kiện").OnEvent("Click", (*) => this.EditCondition(0))
@@ -151,8 +149,11 @@
     }
 
     ShowPane(pane) {
-        for view in [this.panel, this.rulePane, this.conditionPane]
-            view.Show(view = pane)
+        for name in ["panel", "rulePane", "conditionPane"]
+            if this.HasOwnProp(name) {
+                view := this.%name%
+                view.Show(view = pane)
+            }
     }
 
     CloseEditor() {
@@ -173,6 +174,8 @@
     EditCondition(index) {
         if this.conditionPanel
             return
+        if !this.HasOwnProp("conditionPane")
+            this.BuildConditionEditor(this.macro.manager.gui)
         condition := index ? this.draft[index] : {kind: 1, region: "", value: "", enabled: 1, gate: ""}
         this.conditionPanel := true
         this.conditionIndex := index
@@ -201,11 +204,9 @@
         this.hint := panel.AddText("x30 y383 w362 r5", "")
         this.pickerTitle := panel.AddText("x421 y98 w388", "Chọn nhanh ảnh PNG")
         this.valuePicker := panel.AddListBox("x421 y120 w388 h140", [])
-        WolvesvilleLists.Register(this.valuePicker)
         this.valuePicker.OnEvent("Change", (control, *) => control.Value ? this.conditionValue.Value := control.Text : "")
         panel.AddText("x421 y272", "Chọn nhanh vùng hoặc nhóm vùng")
         this.regionPicker := panel.AddListBox("x421 y295 w388 h90", [])
-        WolvesvilleLists.Register(this.regionPicker)
         this.regionPicker.OnEvent("Change", (control, *) => control.Value ? this.conditionRegion.Value := control.Text : "")
         panel.AddText("x421 y395", "Chọn nhanh tín hiệu")
         this.gatePicker := panel.AddDropDownList("x421 y417 w388", [])
@@ -827,9 +828,12 @@
         area := this.ScreenArea(action.slot, client)
         if !area || A_TickCount >= action.deadline || GetKeyState("LButton", "P")
             || (rule.opening && A_TickCount >= this.roundStarted + 10000)
-            || !WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+            || (!this.macro.background && (!WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)))
             return false
-        Click(area.x + area.w // 2, area.y + area.h // 2)
+        if this.macro.background && payload
+            throw Error("Chế độ ngầm hỗ trợ bấm ô. Gửi chat cần chạy ở cửa sổ phía trước.")
+        if !this.macro.ClickTarget(hwnd, area.x + area.w // 2, area.y + area.h // 2)
+            return false
         if payload {
             if !WinActive(hwnd)
                 return false
@@ -845,15 +849,25 @@
     }
 
     PerformGesture(rule, action, mode, first, last, hwnd, client, preview := false) {
+        if this.macro.background && mode = "swipe"
+            throw Error("Swipe cần chế độ cửa sổ phía trước.")
         area := this.ScreenArea(action.slot, client)
         if !area || A_TickCount >= action.deadline || GetKeyState("LButton", "P")
             || (rule.opening && (!this.roundStarted || A_TickCount >= this.roundStarted + 10000))
-            || !WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+            || (!this.macro.background && (!WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)))
             return false
         points := last ? [first, last] : [first]
         for point in points {
-            point.x += client.x
-            point.y += client.y
+            if point.HasOwnProp("region") && point.region {
+                origin := this.ScreenArea(point.region, client)
+                if !origin || point.x < 0 || point.y < 0 || point.x >= origin.w || point.y >= origin.h
+                    return false
+                point.x += origin.x
+                point.y += origin.y
+            } else {
+                point.x += client.x
+                point.y += client.y
+            }
             if point.x < area.x || point.y < area.y || point.x >= area.x + area.w || point.y >= area.y + area.h
                 return false
         }
@@ -861,7 +875,8 @@
             if mode = "swipe"
                 MouseClickDrag("Left", first.x, first.y, last.x, last.y, 10)
             else
-                Click(first.x, first.y)
+                if !this.macro.ClickTarget(hwnd, first.x, first.y)
+                    return false
             this.nextAction := A_TickCount + 650
         }
         return true
@@ -1060,7 +1075,7 @@
                 ? {slot: slot, signal: "", ambiguous: false, deadline: 0x7FFFFFFFFFFFFFFF} : 0
         }
         area := this.ScreenArea(name, client)
-        if !area || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+        if !area || (!this.macro.background && !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h))
             throw Error("Vùng " name " bị che hoặc cửa sổ đã đổi kích thước. Kiểm tra vùng đã vẽ.")
         result := {slot: slot, signal: "", ambiguous: false, deadline: 0x7FFFFFFFFFFFFFFF}
         if this.IsImageCondition(condition.kind) {
@@ -1106,12 +1121,17 @@
         key := "OCR|" name
         if !cache.Has(key) {
             area := this.ScreenArea(name, client)
-            if !area || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+            if !area || (!this.macro.background && !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h))
                 throw Error("Vùng " name " bị che hoặc đã đổi kích thước.")
             if !this.ocr
                 this.ocr := WolvesvilleOCR()
             observed := A_TickCount
-            image := ScreenBitmap.Copy(area.w, area.h, area.x, area.y)
+            if this.macro.background {
+                if !cache.Has("backgroundFrame")
+                    cache["backgroundFrame"] := ScreenBitmap.Copy(client.w, client.h, 0, 0, 0, 0, 0, hwnd)
+                image := ScreenBitmap.Copy(area.w, area.h, area.x - client.x, area.y - client.y, cache["backgroundFrame"].handle)
+            } else
+                image := ScreenBitmap.Copy(area.w, area.h, area.x, area.y)
             cache[key] := {lines: this.ocr.Read(image), observed: observed}
         }
         return cache[key]
@@ -1132,9 +1152,16 @@
 
     ScreenArea(name, client) {
         area := this.regions.Get(name, 0)
-        if area && area.clientW = client.w && area.clientH = client.h
-            && area.x >= 0 && area.y >= 0 && area.x + area.w <= client.w && area.y + area.h <= client.h
-            return {x: client.x + area.x, y: client.y + area.y, w: area.w, h: area.h}
-        return 0
+        if !area || area.clientW <= 0 || area.clientH <= 0 || client.w <= 0 || client.h <= 0
+            || area.w <= 0 || area.h <= 0 || area.x < 0 || area.y < 0
+            || area.x + area.w > area.clientW || area.y + area.h > area.clientH
+            return 0
+        sx := client.w / area.clientW
+        sy := client.h / area.clientH
+        left := Min(client.w - 1, Round(area.x * sx))
+        top := Min(client.h - 1, Round(area.y * sy))
+        right := Max(left + 1, Round((area.x + area.w) * sx))
+        bottom := Max(top + 1, Round((area.y + area.h) * sy))
+        return {x: client.x + left, y: client.y + top, w: right - left, h: bottom - top, sx: sx, sy: sy}
     }
 }

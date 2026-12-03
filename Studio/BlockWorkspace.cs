@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -242,11 +243,23 @@ public partial class MainWindow
 
     private Button TargetButton(Func<Task> action)
     {
-        var button = BlockButton("⌖", action);
+        var button = BlockButton(ActualWidth >= 1050 ? "⌖ Chọn vùng" : "⌖", action);
+        var label = new Binding(nameof(ActualWidth)) { Source = this, Converter = new TargetLabelConverter() };
+        button.SetBinding(ContentControl.ContentProperty, label);
         button.ToolTip = "Chọn trực tiếp trên cửa sổ đã khóa";
         button.Margin = new Thickness(0, 0, 6, 0);
         AutomationProperties.SetName(button, "Chụp nhanh tại chỗ");
+        GiveHelp(button, "⌖ — Chụp nhanh tại chỗ", "Khoanh vùng hoặc lấy tọa độ trực tiếp trên cửa sổ đã khóa.",
+            "Bấm Chọn vùng, khoanh biểu tượng rồi trở lại Studio để xem vùng vừa lưu.");
         return button;
+    }
+
+    private sealed class TargetLabelConverter : IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+            value is double width && width >= 1050 ? "⌖ Chọn vùng" : "⌖";
+        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+            Binding.DoNothing;
     }
 
     private void AddProbeMenu(FrameworkElement tile, Func<Task> action, Func<Task>? execute = null)
@@ -278,6 +291,16 @@ public partial class MainWindow
         ContentPane.Children.Add(workspace);
         var palette = new StackPanel();
         workspace.Children.Add(palette);
+        var quick = BlockButton("+ Tạo tín hiệu từ màn hình", () =>
+        {
+            blockSection = "groups";
+            return StartWorkspaceCapture("quickSignal");
+        });
+        quick.IsEnabled = !running;
+        GiveHelp(quick, "+ Tạo tín hiệu từ màn hình", "Tạo cùng lúc vùng nhận diện và một Transmit.",
+            "Khoanh chữ Voting rồi chọn OCR để phát tín hiệu khi chữ đó xuất hiện.");
+        quick.Margin = new Thickness(0, 0, 0, 14);
+        palette.Children.Add(quick);
         palette.Children.Add(new TextBlock
         {
             Text = "Danh mục khối", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8)
@@ -336,6 +359,22 @@ public partial class MainWindow
 
     private void RenderBlockFlow(Panel canvas)
     {
+        var setup = BlockLane(canvas, "Cài đặt nhanh theo từng bước", Blue);
+        BlockToolbar(setup, "Khóa cửa sổ trong Điều khiển để bắt đầu.",
+            ("Nạp mẫu chuẩn Wolvesville", () =>
+            {
+                if (running || MessageBox.Show(this, "Thay danh sách bước ngoài trận bằng mẫu Wolvesville gồm 5 bước?",
+                    "Nạp mẫu Wolvesville", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+                    return Task.CompletedTask;
+                return BlockCommand("loadStandard");
+            }),
+            ("Chụp lần lượt", () => StartWorkspaceCapture("setupWizard")));
+        var missing = Blocks("setupMissing").ToArray();
+        foreach (var item in missing)
+            setup.Children.Add(EmptyBlocks(Details(item[1], item[2].Length > 0 ? $"Chưa có vùng {item[2]}" : "",
+                item[3].Length > 0 ? $"Chưa có ảnh {item[3]}" : "")));
+        if (missing.Length == 0)
+            setup.Children.Add(EmptyBlocks("Không có vùng hoặc ảnh còn thiếu trong danh sách."));
         BlockToolbar(canvas, "Giữ tay nắm rồi kéo bước trong cùng giai đoạn.", ("+ Bước", () => BlockCommand("newStep")),
             ("Mở Set up", () => ShowPage("setup")));
         foreach (var stage in Blocks("stage"))
@@ -358,11 +397,21 @@ public partial class MainWindow
         }
     }
 
+    private Task StartWorkspaceCapture(string action)
+    {
+        if (running)
+            return Task.CompletedTask;
+        connection?.GrantForeground();
+        return Exchange(ScenarioAdapter.WorkspaceCommand(action, 0, 0).Rows, render: false, hide: true);
+    }
+
     private void RenderBlockGroups(Panel canvas)
     {
         BlockToolbar(canvas, "Mở chuỗi lệnh ngay trong nhóm. Các luật nhận diện phát tín hiệu cho chuỗi.",
             ("+ Nhóm", () => BlockCommand("newGroup")), ("+ Transmit", () => BlockCommand("newTransmit")),
             ("Mở Quản lý nhóm", () => ShowPage("groups")));
+        if (!Blocks("blockRule").Any(row => row[2] == "Mẫu · Ghi trạng thái khi nhận tín hiệu"))
+            canvas.Children.Add(AnnotatedDemoButton());
         var groups = Blocks("blockGroup").ToArray();
         var transmits = Blocks("blockTransmit").ToArray();
         var rules = Blocks("blockRule").ToLookup(row => row[3], StringComparer.OrdinalIgnoreCase);
@@ -414,6 +463,8 @@ public partial class MainWindow
                     row[8].Length > 0 ? $"Dừng khi nhận {row[8]}" : ""), Teal,
                 () => BlockCommand("editTransmit", Index(row))), "pickTransmit", Index(row), probe: "transmit"), row[2], signal: true);
             var source = BlockButton("⬡ Kéo tín hiệu", () => Task.CompletedTask);
+            GiveHelp(source, "⬡ Kéo tín hiệu", "Nối Transmit vào Điều kiện của một luật.",
+                "Giữ và kéo tín hiệu Đang bỏ phiếu vào khe lục giác dưới luật.");
             source.HorizontalAlignment = HorizontalAlignment.Left;
             source.IsEnabled = !running;
             Point? origin = null;
@@ -437,6 +488,9 @@ public partial class MainWindow
     {
         var socket = new Border { AllowDrop = true, Padding = new Thickness(6), Background = Brushes.Transparent,
             Child = new TextBlock { Text = "⬡ Thả Transmit vào Điều kiện", Foreground = Brush("Muted") } };
+        AutomationProperties.SetName(socket, "⬡ Thả Transmit vào Điều kiện");
+        GiveHelp(socket, "⬡ Khe điều kiện", "Nhận một Transmit làm điều kiện đúng/sai.",
+            "Thả tín hiệu Đang bỏ phiếu để luật xét trạng thái tín hiệu đó.");
         socket.DragOver += (_, e) =>
         {
             var canDrop = !running && e.Data.GetDataPresent(SignalDragFormat, false);
@@ -462,7 +516,7 @@ public partial class MainWindow
         var rules = Blocks("blockRule").ToArray();
         var conditions = Blocks("blockCondition").ToLookup(row => row[1]);
         if (rules.Length == 0)
-            canvas.Children.Add(EmptyBlocks("Chưa có luật."));
+            canvas.Children.Add(AnnotatedDemoButton());
         for (var position = 0; position < rules.Length; position++)
         {
             var row = rules[position];
@@ -564,7 +618,10 @@ public partial class MainWindow
         body.Children.Add(button);
         if (order is not null)
             WireBlockOrder(card, body, order, color, up, down);
-        return new Border { Child = stack };
+        var tile = new Border { Child = stack };
+        GiveHelp(tile, title, string.IsNullOrEmpty(details) ? "Mở thẻ để xem hoặc sửa cấu hình của khối." : details,
+            $"Bấm {verb} để chỉnh khối {title}.");
+        return tile;
     }
 
     private void WireBlockOrder(Border card, Grid body, BlockOrder order, BlockColor color, int up, int down)
@@ -575,6 +632,8 @@ public partial class MainWindow
             Background = Brushes.Transparent, Cursor = Cursors.SizeNS, VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "Giữ và kéo để đổi thứ tự"
         };
+        GiveHelp(handle, "⠿ — Kéo đổi thứ tự", "Đổi vị trí bước hoặc độ ưu tiên của luật.",
+            "Kéo luật nhận diện sói lên trước luật đọc chat.");
         body.Children.Add(handle);
         Point? start = null;
         handle.PreviewMouseLeftButtonDown += (_, e) =>
@@ -639,6 +698,8 @@ public partial class MainWindow
             button.Margin = new Thickness(0, 0, 7, 4);
             bar.Children.Add(button);
         }
+        if (canvas.Parent is not Border)
+            bar.Children.Add(TourMenuButton());
         canvas.Children.Add(bar);
         canvas.Children.Add(new TextBlock { Text = help, Foreground = Brush("Muted"), Margin = new Thickness(0, 0, 0, 11) });
     }
@@ -654,6 +715,14 @@ public partial class MainWindow
     {
         Text = text, Foreground = Brush("Muted"), Margin = new Thickness(0, 2, 0, 7)
     };
+
+    private Button AnnotatedDemoButton() => BlockButton("+ Tạo kịch bản mẫu có chú thích", () =>
+    {
+        if (running)
+            return Task.CompletedTask;
+        blockSection = "groups";
+        return BlockCommand("annotatedDemo");
+    });
 
     private static string Details(params string[] items) => string.Join("  ·  ", items.Where(item => item.Length > 0));
 }

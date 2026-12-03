@@ -20,6 +20,7 @@
           "properties": {
             "interval": {"type":"integer","minimum":50,"maximum":60000},
             "tolerance": {"type":"integer","minimum":0,"maximum":255},
+            "background": {"enum":[0,1]},
             "phaseRegion": {"type":"string","maxLength":120},
             "timeRegion": {"type":"string","maxLength":120}
           }

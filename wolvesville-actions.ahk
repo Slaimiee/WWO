@@ -22,6 +22,7 @@
         this.timeRegion := IniRead(path, "Groups", "TimeRegion", "timer")
         this.macro.interval := Integer(IniRead(path, "Groups", "Interval", "450"))
         this.macro.tolerance := Integer(IniRead(path, "Groups", "Tolerance", "8"))
+        this.macro.background := IniRead(path, "Groups", "Background", "0") = "1"
         this.tx.Load(path)
         this.groups := []
         legacy := IniRead(path, "Transmit", "Count", "") = ""
@@ -72,6 +73,7 @@
         IniWrite(this.timeRegion, path, "Groups", "TimeRegion")
         IniWrite(this.macro.interval, path, "Groups", "Interval")
         IniWrite(this.macro.tolerance, path, "Groups", "Tolerance")
+        IniWrite(this.macro.background ? 1 : 0, path, "Groups", "Background")
         for index, group in this.groups {
             section := "Group" index
             for key in ["Name", "Enabled", "Parent", "ReceiveMode"]
@@ -114,11 +116,9 @@
         for column, width in [160, 135, 52]
             this.list.ModifyCol(column, width)
         this.list.OnEvent("ItemSelect", (control, row, selected) => selected && this.Select(row))
-        WolvesvilleLists.Register(this.list, (*) => this.Select(0))
         panel.AddText("x430 y55 w379", "Receive • tick tín hiệu nhóm cần nhận")
         this.receive := panel.AddListView("x430 y83 w379 h217 Checked -Multi", ["Transmit"])
         this.receive.ModifyCol(1, 350)
-        WolvesvilleLists.Register(this.receive, , , true)
         this.receiveChoices := ["OR · Bất kỳ tín hiệu", "AND · Tất cả tín hiệu", "Always Active", "None"]
         this.receiveMode := panel.AddDropDownList("x430 y311 w240 Choose1", this.receiveChoices)
         this.name := WolvesvilleEdit(panel, "x30 y313 w240", "Tên nhóm")
@@ -133,22 +133,26 @@
         this.interval := WolvesvilleEdit(panel, "x175 y461 w80 Number Limit4", "450", this.macro.interval)
         panel.AddText("x280 y465", "Sai lệch màu (0–80)")
         this.tolerance := WolvesvilleEdit(panel, "x424 y461 w80 Number Limit2", "8", this.macro.tolerance)
+        this.background := panel.AddCheckbox("x30 y497 w398", "Chạy ngầm · không chiếm chuột")
+        this.background.Value := this.macro.background
         panel.AddButton("x522 y460 w122", "Lưu thiết lập").OnEvent("Click", ObjBindMethod(this, "SaveSettings"))
         this.status := panel.AddText("x30 y516 w779 r3", "")
-        this.tx.Build(window)
         this.Refresh()
         this.Select(0)
     }
 
     ShowTransmit(show) {
         if show {
+            if !this.tx.HasOwnProp("pane")
+                this.tx.Build(this.macro.manager.gui)
             this.pane.Show(false)
             this.tx.pane.Show()
             this.tx.Refresh()
             this.tx.Select(0)
         } else {
             received := this.CheckedSignals()
-            this.tx.pane.Show(false)
+            if this.tx.HasOwnProp("pane")
+                this.tx.pane.Show(false)
             this.pane.Show()
             this.FillReceive(received)
         }
@@ -323,14 +327,18 @@
         }
         originalInterval := this.macro.interval
         originalTolerance := this.macro.tolerance
+        originalBackground := this.macro.background
         this.macro.interval := Integer(interval)
         this.macro.tolerance := Integer(tolerance)
+        this.macro.background := !!this.background.Value
         try {
             this.rules.Save()
+            this.macro.UpdateControls()
             this.status.Text := "Đã lưu thiết lập quét Transmit."
         } catch as err {
             this.macro.interval := originalInterval
             this.macro.tolerance := originalTolerance
+            this.macro.background := originalBackground
             this.status.Text := err.Message
         }
     }

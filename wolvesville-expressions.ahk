@@ -46,7 +46,7 @@
             case "l": return node.value = "" ? [] : StrSplit(node.value, ",", " ")
             case "r": return [this.Eval(node.operands[1], programs, session), this.Eval(node.operands[2], programs, session)]
             case "p": return {x: programs.Numeric(this.Eval(node.operands[1], programs, session)),
-                y: programs.Numeric(this.Eval(node.operands[2], programs, session))}
+                y: programs.Numeric(this.Eval(node.operands[2], programs, session)), region: node.value}
             case "!": return !this.Eval(node.operands[1], programs, session)
             case "j":
                 left := this.Eval(node.operands[1], programs, session)

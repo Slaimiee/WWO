@@ -2,6 +2,16 @@
 
 ## Trạng thái triển khai
 
+### Thiết lập nhanh và chạy ngầm
+
+**Điều khiển → Cài đặt nhanh theo từng bước** mở trang Luồng phòng. **Nạp mẫu chuẩn Wolvesville** tạo năm bước từ Play đến quay về phòng, dùng ảnh PNG kèm dự án và thêm các vùng mẫu còn thiếu. Các vùng đã vẽ, luật, nhóm và Transmit được giữ lại. **Chụp lần lượt** kiểm tra tên vùng và PNG của cấu hình đang bật. Sau khi lưu vùng, wizard mở bước kế tiếp. Dùng Esc rồi mở lại wizard nếu cần đưa game sang màn hình khác. Các mục đã lưu được bỏ qua khi kiểm tra lại.
+
+**+ Tạo tín hiệu từ màn hình** nằm trong Khối macro. Khoanh vùng rồi chọn Ảnh PNG hoặc OCR. Studio tạo tên vùng và Transmit, lưu mẫu PNG hoặc dùng chữ OCR vừa nhận diện làm mẫu khớp, rồi mở Nhóm và tín hiệu.
+
+Vùng được căn theo chiều rộng và chiều cao client hiện tại. Chế độ foreground co giãn bitmap PNG trong RAM khi tìm theo vùng đã vẽ. Giao diện game đổi bố cục theo tỉ lệ màn hình có thể cần chụp lại mẫu. Program Editor có các nhóm màu và dropdown chọn Transmit hoặc vùng gốc cho X/Y.
+
+**Quản lý nhóm → Thiết lập quét** có tùy chọn chạy ngầm. Tùy chọn này cần `Lib/FindText.ahk` có `BindWindow` và `Find`. PNG nền dùng dạng mẫu ảnh gốc của FindText và hiện cần mẫu khớp kích thước. OCR dùng ảnh `PrintWindow` trong RAM. Bước phòng và Click dùng `ControlClick` với `NA Pos`. Swipe và gửi chat vẫn cần chế độ foreground. Cửa sổ thu nhỏ và cửa sổ game không cung cấp ảnh cho PrintWindow có thể không quét được. [Mã nguồn API FindText v2](https://github.com/liuyi91/ahkv2lib-/blob/main/FindText_V2.ahk)
+
 ### Luồng lệnh và phản hồi của workspace
 
 ```mermaid
@@ -12,14 +22,30 @@ flowchart LR
     Adapter -->|Lệnh và cây JSON| Window["Studio window<br/>MainWindow.xaml.cs"]
     Window -->|Gửi lệnh| Pipe["Pipe manager<br/>PipeServerManager.cs"]
     Pipe -->|JSON Lines| Bridge["Studio bridge<br/>StudioBridge.ahk"]
-    Bridge --> Automation["Automation runtime"]
-    Automation -.->|Block, Transmit và trạng thái phiên| Bridge
+    subgraph AHK["Tiến trình AutoHotkey của Studio"]
+        Engine["Studio engine<br/>wolvesville-studio-engine.ahk"] --> Automation["Điều phối phiên<br/>wolvesville.ahk"]
+        Engine --> Bridge
+        Bridge --> Automation
+        Automation --> Setup["Set up và luồng phòng"]
+        Automation --> Recognition["PNG, FindText, RGB, OCR"]
+        Automation --> Rules["Rules và Actions"]
+        Rules --> Signals["Signal transmission / Receive"]
+        Rules --> Programs["Thực thi block và Expression"]
+        Bridge <-->|Điều khiển ẩn tương thích| Compat["wolvesville-ui.ahk và form nội bộ"]
+    end
+    Signals -.->|Transmit| Bridge
+    Programs -.->|Block| Bridge
+    Automation -.->|Trạng thái phiên| Bridge
     Bridge -.->|Sự kiện JSON Lines| Pipe
     Pipe -.->|Giải mã sự kiện| Adapter
     Adapter -.->|Sự kiện đã định kiểu| Window
     Window -.->|Cập nhật trên UI thread| Workspace
     Workspace -.->|Trạng thái highlight theo ID| Editor
 ```
+
+WPF là giao diện chính. Engine AHK chỉ khởi động với phiên pipe do Studio tạo, ẩn biểu tượng khay và thoát nếu mở file AHK riêng. Bridge còn sử dụng các điều khiển AHK ẩn để tương thích với bộ biên tập hiện có. Các form sửa bước, luật, điều kiện và Transmit chỉ được tạo khi người dùng mở. Xử lý click chuột riêng của danh sách AHK đã được bỏ. Lớp phủ chọn vùng trên cửa sổ game vẫn mở khi được yêu cầu.
+
+Nhấn **F1** hoặc **? Hướng dẫn** để soi chức năng. Nút **Xem lại hướng dẫn** mở ba bài có vùng đánh dấu. Trong **Khối macro → Nhóm và tín hiệu**, nút **+ Tạo kịch bản mẫu có chú thích** thêm một Transmit OCR, một nhóm nhận, một luật và hai khối Nếu/Log để minh họa. Mẫu chỉ ghi trạng thái.
 
 Lệnh workspace đi qua `ScenarioAdapter`. Khi lưu chương trình, adapter dùng `ScenarioPrograms` để tạo cây `stacks/blocks/inputs` và gửi bằng `SAVE_PROGRAM` hoặc `VALIDATE_PROGRAM` với bản nháp. Runtime dùng cùng bộ biên dịch cây như `SYNC_CONFIG`. Giao thức vẫn giữ `STUDIO_REQUEST` cho lệnh danh mục và trình chỉnh sửa cũ.
 

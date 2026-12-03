@@ -172,23 +172,12 @@
         if !area
             return false
         if item.source = 4 {
-            backend := this.FindTextBackend()
-            if !backend || !HasMethod(backend, "Find") || !HasMethod(backend, "BindWindow")
-                throw Error("Thiếu thư viện Lib\FindText.ahk tương thích FindText.Find / BindWindow.")
-            backend.BindWindow(hwnd, 2)
-            try {
-                x := y := 0
-                hit := backend.Find(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
-                    0, 0, item.value, 1, 0)
-                if !hit
-                    return false
-                found := hit[1]
-                return this.Position(item.region, client, found.1, found.2, found.3, found.4)
-            } finally backend.BindWindow(0)
+            hit := this.FindBound(hwnd, area, item.value)
+            return hit ? this.Position(item.region, client, hit.1, hit.2, hit.3, hit.4) : false
         }
         if item.source = 3
             return this.MatchPixel(item, hwnd, client, area)
-        if !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+        if !this.macro.background && !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
             return false
         if item.source = 1 {
             if !this.templates.Has(item.value)
@@ -207,6 +196,19 @@
                 return {type: "Text", text: text}
             }
         return false
+    }
+
+    FindBound(hwnd, area, pattern) {
+        backend := this.FindTextBackend()
+        if !backend || !HasMethod(backend, "Find") || !HasMethod(backend, "BindWindow")
+            throw Error("Thiếu thư viện Lib\FindText.ahk tương thích FindText.Find / BindWindow.")
+        backend.BindWindow(hwnd, 2)
+        try {
+            x := y := 0
+            hits := backend.Find(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
+                0, 0, pattern, 1, 0)
+            return hits ? hits[1] : 0
+        } finally backend.BindWindow(0)
     }
 
     Position(region, client, x, y, w, h) {
@@ -228,10 +230,12 @@
 
     MatchPixel(item, hwnd, client, area) {
         this.ParsePixel(item.value, &dx, &dy, &color, &tolerance)
+        if area.HasOwnProp("sx")
+            dx := Round(dx * area.sx), dy := Round(dy * area.sy)
         if dx >= area.w || dy >= area.h
             throw Error("Điểm ảnh nằm ngoài vùng nhận diện.")
         x := area.x + dx, y := area.y + dy
-        if this.macro.OwnsArea(hwnd, x, y, 1, 1) {
+        if (!this.macro.HasOwnProp("background") || !this.macro.background) && this.macro.OwnsArea(hwnd, x, y, 1, 1) {
             actual := Integer(PixelGetColor(x, y))
         } else if this.CanScanBackground(item) {
             backend := this.FindTextBackend()
@@ -272,7 +276,6 @@
         for index, width in [128, 115, 128]
             this.list.ModifyCol(index, width)
         this.list.OnEvent("ItemSelect", (control, row, selected) => selected && this.Select(row))
-        WolvesvilleLists.Register(this.list, (*) => this.Select(0))
         panel.AddText("x439 y83", "Tên Transmit")
         this.name := WolvesvilleEdit(panel, "x439 y106 w370", "Ví dụ Đã thấy vai Xạ thủ")
         this.owner := panel.AddDropDownList("x439 y146 w370", [])
@@ -297,6 +300,8 @@
     }
 
     Refresh() {
+        if !this.HasOwnProp("list")
+            return
         this.list.Delete()
         for item in this.items
             this.list.Add("", item.name, item.owner ? item.owner : "Độc lập", this.modes[item.mode])

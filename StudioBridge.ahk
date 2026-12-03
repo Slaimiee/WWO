@@ -163,7 +163,7 @@ class StudioBridgeTransport {
                 return {type: "CONFIG", config: {format: "studio-compat-1", rules: r.rules,
                     groups: a.groups, transmits: a.tx.items, regions: r.regions, setup: this.macro.steps,
                     scan: {interval: this.macro.interval, tolerance: this.macro.tolerance,
-                        phaseRegion: a.phaseRegion, timeRegion: a.timeRegion}}}
+                        phaseRegion: a.phaseRegion, timeRegion: a.timeRegion, background: this.macro.background ? 1 : 0}}}
             case "VALIDATE_PROGRAM":
                 return {type: "PROGRAM_VALID", program: this.CompileProgramTree(body["program"])}
             case "SAVE_PROGRAM":
@@ -188,6 +188,9 @@ class StudioBridgeTransport {
                 a.timeRegion := config.scan.timeRegion
                 this.macro.interval := config.scan.interval
                 this.macro.tolerance := config.scan.tolerance
+                this.macro.background := config.scan.HasOwnProp("background") && config.scan.background = 1
+                a.background.Value := this.macro.background
+                this.macro.UpdateControls()
                 this.macro.steps := this.macro.setup.steps := config.setup
                 this.revision := revision
                 r.Refresh()

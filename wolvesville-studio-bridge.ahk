@@ -112,7 +112,8 @@
                     "mode", ["choice", a.receiveMode, "Cách kết hợp Receive", a.receiveChoices],
                     "receive", ["checks", a.receive, "Tín hiệu cần nhận"],
                     "interval", ["text", a.interval, "Quét Transmit (ms)", "450"],
-                    "tolerance", ["text", a.tolerance, "Sai lệch màu (0–80)", "8"])
+                    "tolerance", ["text", a.tolerance, "Sai lệch màu (0–80)", "8"],
+                    "background", ["check", a.background, "Chế độ chạy ngầm (không chiếm chuột)"])
             case "transmit":
                 owners := ["Độc lập"]
                 for name in a.Names()
@@ -308,6 +309,7 @@
                             data .= this.Record("programTarget", index, rule.name)
                 }
                 data .= this.Record("signals", r.SignalNames()*)
+                data .= this.Record("programRegions", r.RegionNames()*)
                 status := this.programStatus
             default: throw Error("Trang Studio không tồn tại.")
         }
@@ -340,6 +342,17 @@
         s := m.setup
         this.blockStatus := ""
         switch action {
+            case "annotatedDemo":
+                this.AddAnnotatedDemo()
+            case "loadStandard":
+                this.LoadStandardSetup()
+            case "setupWizard":
+                this.wizard := this.SetupTasks()
+                this.wizardIndex := 1
+                this.WizardNext()
+            case "quickSignal":
+                m.CaptureRegion(m.manager.gui, ObjBindMethod(m.library, "Report"),
+                    ObjBindMethod(this, "SaveQuickSignal"), false, true, "Khoanh vùng tín hiệu mới")
             case "attachTransmit":
                 rule := r.rules[row]
                 item := a.tx.items[Integer(target)]
@@ -417,6 +430,181 @@
                 }
         }
         return "blocks"
+    }
+
+
+    StandardSteps() {
+        return [["Play", "play.png", "playbutton", 1], ["Custom Game", "custom-game.png", "custom-game", 1],
+            ["Create Game", "create-game.png", "creategame", 1], ["Start Game", "start-game.png", "start-game", 2],
+            ["Về phòng sau trận", "confirmation.png", "confirmation", 3]]
+    }
+
+    AddAnnotatedDemo() {
+        r := this.rules
+        a := r.actions
+        groupName := "Mẫu · Nhận tín hiệu bỏ phiếu"
+        ruleName := "Mẫu · Ghi trạng thái khi nhận tín hiệu"
+        txName := "Mẫu · Đọc chữ Voting"
+        for rule in r.rules
+            if rule.name = ruleName {
+                this.blockStatus := "Kịch bản mẫu đã có trong nhóm " groupName "."
+                return
+            }
+        if a.Find(groupName) || r.IsSignal(txName)
+            throw Error("Tên của nhóm hoặc Transmit mẫu đã được dùng.")
+        region := a.phaseRegion
+        if !region || !r.regions.Has(region) {
+            index := 1
+            while r.regions.Has("demo-phase-" index)
+                index += 1
+            region := "demo-phase-" index
+            r.regions[region] := {x: 30, y: 33, w: 518, h: 39, clientW: 1920, clientH: 1111}
+        }
+        a.groups.Push({name: groupName, enabled: 1, parent: "", receives: [txName], receiveMode: 2})
+        a.tx.items.Push({name: txName, owner: "", source: 2, region: region, value: "i)\bVoting\b",
+            mode: 1, stop: "", payloadExpression: ""})
+        rule := {name: ruleName, group: groupName, action: 4, enabled: 1, mode: 1, target: "", after: "",
+            once: 1, skill: 0, opening: 0, exclude: 0, conditions: [{kind: 7, region: "", value: txName, enabled: 1, gate: ""}],
+            program: [{kind: "ifSignal", depth: 0, branch: 0, a: txName, b: "", c: "", x: 24, y: 22},
+                {kind: "log", depth: 1, branch: 0,
+                    a: "Mẫu: OCR đọc Voting → Transmit phát → Receive mở nhóm → luật ghi trạng thái.", b: "", c: ""}]}
+        r.programs.EnsureIds(rule)
+        r.rules.Push(rule)
+        r.Save()
+        r.Refresh()
+        a.Refresh()
+        a.tx.Refresh()
+        this.blockStatus := "Đã tạo nhóm mẫu. Chọn Ghép khối ở luật mẫu để xem khối Nếu và Log."
+    }
+
+    LoadStandardSetup() {
+        steps := []
+        for item in this.StandardSteps()
+            steps.Push({label: item[1], file: item[2], region: item[3], stage: item[4], source: 1, group: "", wait: 0, pattern: ""})
+        for index, rect in [[180,376,301,78], [99,177,453,681], [66,1051,1311,54], [635,945,644,67], [641,428,625,251]] {
+            name := steps[index].region
+            if !this.rules.regions.Has(name)
+                this.rules.regions[name] := {x: rect[1], y: rect[2], w: rect[3], h: rect[4], clientW: 1920, clientH: 1111}
+        }
+        this.macro.setup.Save(steps)
+        this.blockStatus := "Đã nạp 5 bước phòng. Kiểm tra các vùng và ảnh bên dưới."
+    }
+
+    SetupTasks() {
+        m := this.macro
+        r := this.rules
+        tasks := []
+        seen := Map()
+        for step in m.steps
+            if r.actions.IsEnabled(step.group)
+                this.NeedCapture(tasks, seen, step.label, step.region, step.source = 1 ? step.file : "")
+        for item in r.actions.tx.items
+            if r.actions.IsEnabled(item.owner)
+                this.NeedCapture(tasks, seen, item.name, item.region, item.source = 1 ? item.value : "")
+        for rule in r.rules {
+            if !rule.enabled || !r.actions.IsEnabled(rule.group)
+                continue
+            if rule.target && rule.target != "auto"
+                this.NeedCapture(tasks, seen, rule.name " — vùng đích", rule.target, "")
+            for condition in rule.conditions {
+                if !condition.enabled
+                    continue
+                if condition.kind = 6
+                    this.NeedCapture(tasks, seen, "tiêu đề pha", r.actions.phaseRegion, "")
+                else if condition.region {
+                    region := condition.region
+                    if SubStr(region, -1) = "*" {
+                        prefix := SubStr(region, 1, -1)
+                        region := prefix "1"
+                        Loop 16
+                            if r.regions.Has(prefix A_Index) {
+                                region := prefix A_Index
+                                break
+                            }
+                    }
+                    this.NeedCapture(tasks, seen, rule.name, region, r.IsImageCondition(condition.kind) ? condition.value : "")
+                }
+            }
+        }
+        return tasks
+    }
+
+    NeedCapture(tasks, seen, label, region, file) {
+        missingRegion := region && !this.rules.regions.Has(region)
+        missingFile := file && !this.macro.SamplePaths(file).Length
+        if !missingRegion && !missingFile
+            return
+        key := region "|" (missingFile ? file : "")
+        if seen.Has(key)
+            return
+        seen[key] := true
+        tasks.Push({label: label, region: region, file: missingFile ? file : "", missingRegion: missingRegion})
+    }
+
+    WizardNext() {
+        if this.wizardIndex > this.wizard.Length {
+            this.macro.library.Report("Không còn vùng hoặc ảnh cần chụp trong danh sách.")
+            return
+        }
+        task := this.wizard[this.wizardIndex]
+        this.wizardSaved := false
+        m := this.macro
+        m.CaptureRegion(m.manager.gui, ObjBindMethod(this, "WizardReport"), ObjBindMethod(this, "SaveWizardArea", task),
+            false, true, Format("Bước {}/{} · Khoanh {}", this.wizardIndex, this.wizard.Length, task.label))
+    }
+
+    WizardReport(text) {
+        this.macro.library.Report(text)
+        if this.wizardSaved && this.wizardIndex < this.wizard.Length {
+            this.wizardIndex += 1
+            this.WizardNext()
+        }
+    }
+
+    SaveWizardArea(task, capture, left, top, width, height) {
+        if task.file
+            this.macro.SaveSample(task.file, capture, left, top, width, height)
+        if task.missingRegion && !this.rules.regions.Has(task.region)
+            this.rules.SaveRegion(task.region, capture, left, top, width, height)
+        this.wizardSaved := true
+        return this.wizardIndex = this.wizard.Length ? "Đã hoàn thành cài đặt nhanh." : "Đã lưu " task.label "."
+    }
+
+    SaveQuickSignal(capture, left, top, width, height) {
+        m := this.macro
+        r := this.rules
+        index := 1
+        while r.regions.Has("signal-" index) || r.IsSignal("Tín hiệu màn hình " index)
+            index += 1
+        region := "signal-" index
+        SetTimer(m.selectionWatchTimer, 0)
+        Critical("Off")
+        choice := MsgBox("Có — nhận diện theo Ảnh PNG.`nKhông — lấy chữ bằng OCR.`nHủy — bỏ vùng vừa chọn.",
+            "Nguồn tín hiệu", "YesNoCancel Icon? Owner" capture.overlay.Hwnd)
+        Critical()
+        if choice = "Cancel"
+            return "Đã hủy tạo tín hiệu."
+        source := choice = "Yes" ? 1 : 2
+        if source = 1 {
+            value := m.NextResourceName("signal")
+            m.SaveSample(value, capture, left, top, width, height)
+        } else {
+            image := ScreenBitmap.Copy(width, height, left, top, capture.frozen.handle)
+            if !r.ocr
+                r.ocr := WolvesvilleOCR()
+            lines := r.ocr.Read(image)
+            if !lines.Length || !Trim(lines[1])
+                throw Error("OCR không đọc được chữ trong vùng chọn.")
+            value := "i)^\s*" RegExReplace(Trim(lines[1]), "([\\.^$|?*+(){}\[\]])", "\$1") "\s*$"
+        }
+        r.SaveRegion(region, capture, left, top, width, height)
+        items := r.actions.tx.items.Clone()
+        name := "Tín hiệu màn hình " index
+        items.Push({name: name, owner: "", source: source, region: region, value: value, mode: 1,
+            stop: "", payloadExpression: ""})
+        r.actions.tx.Save(items)
+        r.actions.tx.Refresh()
+        return "Đã tạo " name "."
     }
 
     SavePickedPoint(capture, left, top, width, height) {
@@ -501,6 +689,8 @@
         r := this.rules
         a := r.actions
         reply := ""
+        for task in this.SetupTasks()
+            reply .= this.Record("setupMissing", task.label, task.missingRegion ? task.region : "", task.file)
         for index, stage in s.stages
             reply .= this.Record("stage", index, stage)
         for index, step in s.steps

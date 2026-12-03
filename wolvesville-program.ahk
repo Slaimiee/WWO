@@ -170,7 +170,7 @@
     }
 
     Run(hwnd, client, cache) {
-        if !WinActive(hwnd)
+        if !WinActive(hwnd) && !this.rules.macro.background
             return false
         for index, program in this.active.Clone() {
             if !this.rules.actions.IsActive(program.rule.group) {

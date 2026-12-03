@@ -47,6 +47,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InstallStudioHelp();
         var settingsPath = FindStudioSettings();
         if (settingsPath is not null)
             RestoreStudioSettings(settingsPath);
@@ -246,7 +247,15 @@ public partial class MainWindow : Window
                     picked(x, y);
             }
             if (page is "library" or "blocks")
-                _ = Dispatcher.InvokeAsync(async () => await ShowPage(page), DispatcherPriority.Background);
+            {
+                var capturePage = page;
+                var captureNote = state[14];
+                _ = Dispatcher.InvokeAsync(async () =>
+                {
+                    await ShowPage(capturePage);
+                    ShowNotice(captureNote);
+                }, DispatcherPriority.Background);
+            }
         }
     }
 
@@ -310,6 +319,12 @@ public partial class MainWindow : Window
                 var session = PairedCards();
                 var run = Card("Phiên chạy", session, 0);
                 run.Children.Add(Buttons(("start", "Bắt đầu"), ("pause", "Tạm ngưng"), ("stop", "Kết thúc")));
+                run.Children.Add(TourMenuButton());
+                run.Children.Add(BlockButton("Cài đặt nhanh theo từng bước", () =>
+                {
+                    blockSection = "flow";
+                    return ShowPage("blocks");
+                }));
                 macroStatus = Caption();
                 liveStatus = Caption();
                 run.Children.Add(macroStatus);
@@ -320,6 +335,7 @@ public partial class MainWindow : Window
             case "library":
                 var assets = PairedCards();
                 var images = Card("Ảnh trong Resources", assets, 0);
+                images.Children.Add(TourMenuButton());
                 images.Children.Add(Table("images", 232, fill: "file"));
                 images.Children.Add(Field("file"));
                 images.Children.Add(Buttons(("capture", "Chụp thêm mẫu"), ("test", "Quét thử"), ("deleteImage", "Xóa mẫu mới nhất")));
@@ -345,8 +361,9 @@ public partial class MainWindow : Window
                 var groups = Card("Nhóm và nhóm con");
                 groups.Children.Add(Table("groups", 172, choose: true));
                 var group = FormCard("Nhóm đang chỉnh sửa", "name", "parent", "enabled", "mode", "receive");
+                group.Children.Add(TourMenuButton());
                 group.Children.Add(Buttons(("new", "+ Nhóm"), ("save", "Lưu nhóm"), ("delete", "Xóa nhóm"), ("transmit", "Quản lý Transmit")));
-                var scan = FormCard("Thiết lập quét", "interval", "tolerance");
+                var scan = FormCard("Thiết lập quét", "interval", "tolerance", "background");
                 scan.Children.Add(Buttons(("settings", "Lưu thiết lập")));
                 break;
             case "transmit":
@@ -424,6 +441,15 @@ public partial class MainWindow : Window
         var field = new StackPanel { Margin = new Thickness(0, 4, 12, 9) };
         var label = record[3];
         var value = record[4];
+        System.Windows.Automation.AutomationProperties.SetName(field, label);
+        var help = id switch
+        {
+            "receive" => Concepts[1], "payload" => Concepts[2], "gate" => Concepts[3], "stage" => Concepts[6],
+            "region" => new HelpNote(label, "Chỉ định vùng đã vẽ mà khối cần đọc.", "Chọn vùng phase để đọc tiêu đề pha."),
+            "file" => new HelpNote(label, "Ghép khối với ảnh PNG trong Resources.", "Chọn start-game.png cho bước Start Game."),
+            _ => new HelpNote(label, "Chỉnh giá trị dùng cho mục đang mở.", $"Chọn hoặc nhập {label.ToLowerInvariant()} rồi lưu mục này.")
+        };
+        GiveHelp(field, label, help.Use, help.Example);
         if (record[2] == "check")
         {
             var check = new CheckBox { Content = label, IsChecked = value == "1" };
