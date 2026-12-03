@@ -1,0 +1,353 @@
+﻿class WolvesvillePrograms {
+    __New(rules) {
+        this.rules := rules
+        this.expressions := WolvesvilleExpressions()
+        this.Reset()
+    }
+
+    Reset() {
+        this.active := Map()
+        this.pulses := Map()
+        this.pulses.CaseSense := "Off"
+        this.variables := Map()
+        this.variables.CaseSense := "Off"
+    }
+
+    Has(rule) {
+        return rule.HasOwnProp("program") && rule.program.Length
+    }
+
+    Compile(instructions) {
+        if instructions.Length > 100
+            throw Error("Mỗi chương trình chứa tối đa 100 khối.")
+        roots := []
+        parents := []
+        for item in instructions {
+            if item.depth < 0 || item.depth > 8 || item.depth > parents.Length
+                throw Error("Cấu trúc khối lồng nhau không hợp lệ.")
+            this.Validate(item)
+            block := {kind: item.kind, a: item.a, b: item.b, c: item.c, children: [], other: [],
+                anchor: item.HasOwnProp("x") && item.x != ""}
+            if !item.depth {
+                if item.branch
+                    throw Error("Nhánh Nếu không phải nằm trong một khối Nếu.")
+                roots.Push(block)
+            } else {
+                parent := parents[item.depth]
+                if !RegExMatch(parent.kind, "^(repeat|ifSignal|ifCompare|ifExpr|ifElse|ifNumber|ifText|forever|every|while|count|each|when|onSignal)$")
+                    throw Error("Chỉ khối Nếu và Lặp lại có thể chứa khối con.")
+                if item.branch && !RegExMatch(parent.kind, "^(ifSignal|ifCompare|ifElse)$")
+                    throw Error("Nhánh Nếu không phải nằm trong một khối Nếu.")
+                (item.branch ? parent.other : parent.children).Push(block)
+            }
+            parents.Length := item.depth
+            parents.Push(block)
+        }
+        return roots
+    }
+
+    Validate(item) {
+        for value in [item.a, item.b, item.c] {
+            if RegExMatch(value, "[\r\n]") || StrLen(value) > 4000
+                throw Error("Mỗi giá trị khối nằm trên một dòng, tối đa 4000 ký tự.")
+            if SubStr(value, 1, 1) = "@"
+                this.expressions.Parse(value)
+        }
+        switch item.kind {
+            case "repeat", "wait":
+                this.ValidateNumber(item.a)
+                if IsInteger(item.a) {
+                    low := item.kind = "repeat" ? 1 : 0
+                    high := item.kind = "repeat" ? 100 : 60000
+                    if item.a < low || item.a > high
+                        throw Error(item.kind = "repeat" ? "Số lần lặp phải từ 1 đến 100." : "Thời gian chờ phải từ 0 đến 60000 ms.")
+                }
+            case "ifSignal", "waitSignal", "emit", "onSignal":
+                if Trim(item.a) = ""
+                    throw Error("Nhập tên tín hiệu cho khối.")
+            case "set", "add", "count", "each":
+                if !RegExMatch(item.a, "^[A-Za-z_][A-Za-z0-9_]{0,31}$") || item.a = "elapsed"
+                    throw Error("Tên biến dùng chữ, số, dấu _ và không trùng elapsed.")
+                if item.kind = "add" || item.kind = "count"
+                    this.ValidateNumber(item.b)
+                if item.kind = "count" && this.expressions.Parse(item.c).kind != "r"
+                    throw Error("Khối đếm cần giới hạn và bước tăng.")
+            case "ifCompare":
+                this.ValidateNumber(item.a)
+                this.ValidateNumber(item.c)
+                if !RegExMatch(item.b, "^(?:=|!=|>|>=|<|<=)$")
+                    throw Error("Chọn toán tử so sánh số.")
+            case "waitSeconds", "every":
+                this.ValidateNumber(item.a)
+            case "while", "untilExpr", "when", "ifExpr", "ifElse", "ifNumber", "ifText":
+                this.expressions.Parse(item.a)
+            case "log", "action", "stop", "forever", "break":
+            default: throw Error("Kiểu khối không hợp lệ.")
+        }
+    }
+
+    ValidateNumber(value) {
+        if SubStr(value, 1, 1) = "@" {
+            this.expressions.Parse(value)
+            return
+        }
+        if !RegExMatch(value, "^(?:-?\d{1,9}|\$[A-Za-z_][A-Za-z0-9_]{0,31})$")
+            throw Error("Nhập số nguyên hoặc tham chiếu biến như $dem.")
+    }
+
+    Begin(index, rule, action, payload, signature) {
+        threads := Map()
+        lane := []
+        for block in this.Compile(rule.program) {
+            if block.anchor && lane.Length {
+                threads[threads.Count + 1] := this.Thread(lane, rule, action, payload)
+                lane := []
+            }
+            lane.Push(block)
+        }
+        if lane.Length
+            threads[threads.Count + 1] := this.Thread(lane, rule, action, payload)
+        this.active[index] := {rule: rule, action: action, threads: threads, failed: false}
+    }
+
+    Thread(blocks, rule, action, payload) {
+        return {rule: rule, action: action, payload: payload, stack: [{blocks: blocks, pc: 1, remaining: 1}],
+            start: A_TickCount, wake: 0, events: Map(), finished: false}
+    }
+
+    ApplyPulses() {
+        for name, pulse in this.pulses.Clone()
+            if A_TickCount >= pulse.until
+                this.pulses.Delete(name)
+            else
+                this.rules.actions.live[name] := pulse.value
+    }
+
+    Emit(name, action?) {
+        if !IsSet(action)
+            action := {seat: 0, seats: Map(), slot: "", signal: "", deadline: 0x7FFFFFFFFFFFFFFF}
+        this.pulses[name] := {until: A_TickCount + Max(900, this.rules.macro.interval * 3), value: action}
+        this.rules.actions.live[name] := action
+    }
+
+    Run(hwnd, client, cache) {
+        if !WinActive(hwnd)
+            return false
+        for index, program in this.active.Clone() {
+            if !this.rules.actions.IsActive(program.rule.group) {
+                this.active.Delete(index)
+                continue
+            }
+            for id, session in program.threads.Clone() {
+                if A_TickCount < session.wake
+                    continue
+                try {
+                    if this.Advance(index, session, hwnd, client, cache)
+                        return true
+                } catch as err {
+                    session.finished := true
+                    program.failed := true
+                    this.rules.macro.message.Text := "Khối " session.rule.name " — " err.Message
+                }
+                if session.finished
+                    program.threads.Delete(id)
+            }
+            if !program.threads.Count {
+                this.active.Delete(index)
+                if !program.failed
+                    this.rules.completed[program.rule.name] := program.action.slot
+            }
+        }
+        return false
+    }
+
+    Advance(index, session, hwnd, client, cache) {
+        Loop 32 {
+            if !session.stack.Length {
+                this.Finish(index, session)
+                return false
+            }
+            frame := session.stack[session.stack.Length]
+            if frame.pc > frame.blocks.Length {
+                if frame.HasOwnProp("loop") && frame.loop {
+                    session.stack.Pop()
+                    continue
+                }
+                frame.remaining -= 1
+                if frame.remaining > 0
+                    frame.pc := 1
+                else
+                    session.stack.Pop()
+                continue
+            }
+            node := frame.blocks[frame.pc]
+            frame.pc += 1
+            switch node.kind {
+                case "wait", "waitSeconds":
+                    session.wake := A_TickCount + Max(0, Min(60000, this.Number(node.a, session) * (node.kind = "wait" ? 1 : 1000)))
+                    return false
+                case "waitSignal", "untilExpr":
+                    ready := node.kind = "waitSignal" ? this.rules.actions.live.Has(node.a) : this.Value(node.a, session)
+                    if !ready {
+                        frame.pc -= 1
+                        return false
+                    }
+                case "emit": this.Emit(node.a)
+                case "set": this.variables[node.a] := this.Value(node.b, session)
+                case "add":
+                    this.variables[node.a] := Max(-999999999, Min(999999999,
+                        this.Numeric(this.variables.Get(node.a, 0)) + this.Number(node.b, session)))
+                case "repeat":
+                    count := Min(100, this.Number(node.a, session))
+                    if count > 0 && node.children.Length
+                        session.stack.Push({blocks: node.children, pc: 1, remaining: count, breakable: true})
+                case "forever", "every", "while", "count", "each", "when", "onSignal":
+                    if this.LoopBlock(node, frame, session)
+                        return false
+                case "break":
+                    Loop session.stack.Length {
+                        loopIndex := session.stack.Length - A_Index + 1
+                        inner := session.stack[loopIndex]
+                        if (inner.HasOwnProp("loop") && inner.loop) || inner.HasOwnProp("breakable") {
+                            session.stack.Length := loopIndex - 1
+                            if inner.HasOwnProp("loop") {
+                                parent := session.stack[loopIndex - 1]
+                                parent.pc += 1
+                                session.events.Delete(inner.key)
+                            }
+                            break
+                        }
+                    }
+                case "ifSignal", "ifCompare", "ifExpr", "ifElse", "ifNumber", "ifText":
+                    match := node.kind = "ifSignal" ? this.rules.actions.live.Has(node.a)
+                        : node.kind = "ifCompare" ? this.Compare(this.Value(node.a, session), node.b, this.Value(node.c, session))
+                        : this.Value(node.a, session)
+                    branch := match ? node.children : node.other
+                    if branch.Length
+                        session.stack.Push({blocks: branch, pc: 1, remaining: 1})
+                case "action":
+                    rule := session.rule
+                    if rule.action = 4
+                        throw Error("Chọn một hành động trong luật trước khi dùng khối Hành động của luật.")
+                    excluded := rule.exclude ? this.rules.completed.Get(rule.after, "") : ""
+                    now := this.rules.Evaluate(rule, hwnd, client, cache, excluded)
+                    if !now || now.slot != session.action.slot || now.signal != session.action.signal
+                        throw Error("Điều kiện hoặc mục tiêu của luật đã thay đổi.")
+                    if rule.action = 2 {
+                        this.Emit(rule.name, now)
+                    } else {
+                        payload := rule.action = 3 ? this.rules.ChatPayload(now) : ""
+                        if payload != session.payload || !this.rules.PerformAction(rule, now, payload, hwnd, client)
+                            throw Error("Hành động của luật hiện chưa thực hiện được.")
+                        return true
+                    }
+                case "log":
+                    text := node.a
+                    position := 1
+                    while position := RegExMatch(text, "\$[A-Za-z_][A-Za-z0-9_]*", &part, position) {
+                        value := String(this.Value(part[0], session))
+                        text := SubStr(text, 1, position - 1) value SubStr(text, position + StrLen(part[0]))
+                        position += StrLen(value)
+                    }
+                    this.rules.macro.message.Text := text
+                case "stop":
+                    this.Finish(index, session)
+                    return false
+            }
+        }
+        return false
+    }
+
+    Finish(index, session) {
+        session.finished := true
+    }
+
+    LoopBlock(node, frame, session) {
+        key := ObjPtr(node)
+        if !session.events.Has(key)
+            session.events[key] := {index: 0, due: 0, wasTrue: false}
+        state := session.events[key]
+        switch node.kind {
+            case "while":
+                condition := !!this.Value(node.a, session)
+                if condition = (node.b = "until") {
+                    session.events.Delete(key)
+                    return false
+                }
+            case "every":
+                if !state.due {
+                    state.due := A_TickCount + Max(1, Min(86400000, this.Number(node.a, session) * 1000))
+                }
+                if A_TickCount < state.due {
+                    frame.pc -= 1
+                    session.wake := state.due
+                    return true
+                }
+                state.due := 0
+            case "count":
+                range := this.Value(node.c, session)
+                step := this.Numeric(range[2])
+                current := this.Number(node.b, session) + state.index * step
+                end := this.Numeric(range[1])
+                if !step || state.index >= 10000 || (step > 0 ? current > end : current < end) {
+                    session.events.Delete(key)
+                    return false
+                }
+                this.variables[node.a] := current
+                state.index += 1
+            case "each":
+                list := this.Value(node.b, session)
+                if !(list is Array)
+                    throw Error("Khối với mỗi thành phần cần danh sách.")
+                if state.index >= list.Length {
+                    session.events.Delete(key)
+                    return false
+                }
+                state.index += 1
+                this.variables[node.a] := list[state.index]
+            case "when", "onSignal":
+                present := node.kind = "when" ? !!this.Value(node.a, session)
+                    : this.rules.actions.live.Has(node.a)
+                edge := present && !state.wasTrue
+                state.wasTrue := present
+                if !edge {
+                    frame.pc -= 1
+                    return true
+                }
+        }
+        frame.pc -= 1
+        session.stack.Push({blocks: node.children, pc: 1, loop: true, key: key})
+        return !node.children.Length
+    }
+
+    Numeric(value) {
+        if IsObject(value) || !IsNumber(value)
+            throw Error("Giá trị phải là số.")
+        return Integer(value)
+    }
+
+    Number(value, session) {
+        return this.Numeric(this.Value(value, session))
+    }
+
+    Value(value, session) {
+        if SubStr(value, 1, 1) = "@"
+            return this.expressions.Eval(this.expressions.Parse(value), this, session)
+        if value = "$elapsed"
+            return Min(999999999, A_TickCount - session.start)
+        if SubStr(value, 1, 1) = "$"
+            return this.variables.Get(SubStr(value, 2), 0)
+        return IsInteger(value) ? Integer(value) : value
+    }
+
+    Compare(left, operator, right) {
+        switch operator {
+            case "=": return left = right
+            case "!=": return left != right
+            case ">": return left > right
+            case ">=": return left >= right
+            case "<": return left < right
+            case "<=": return left <= right
+        }
+    }
+}

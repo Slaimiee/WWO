@@ -1,10 +1,21 @@
 ﻿#Requires AutoHotkey v2.0
 #SingleInstance Force
+#Include %A_LineFile%\..\wolvesville-rules.ahk
+#Include %A_LineFile%\..\wolvesville-ocr.ahk
+#Include %A_LineFile%\..\wolvesville-actions.ahk
+#Include %A_LineFile%\..\wolvesville-setup.ahk
+#Include %A_LineFile%\..\wolvesville-ui.ahk
+#Include %A_LineFile%\..\wolvesville-transmit.ahk
+#Include %A_LineFile%\..\wolvesville-program.ahk
+#Include %A_LineFile%\..\wolvesville-expressions.ahk
+#Include %A_LineFile%\..\wolvesville-studio-bridge.ahk
 
 CoordMode("Pixel", "Screen")
 CoordMode("Mouse", "Screen")
 InstallMouseHook()
 manager := WolvesvilleWindows()
+if manager.studio
+    studioBridge := WolvesvilleStudioBridge(manager, A_Args[1], manager.studioPid)
 
 #HotIf IsSet(manager) && manager.macro.state != "idle"
 F8::manager.macro.Pause()
@@ -14,28 +25,33 @@ F9::manager.macro.Stop()
 class WolvesvilleWindows {
     __New() {
         this.windows := Map()
+        this.studio := A_ScriptName = "wolvesville-studio-engine.ahk" && A_Args.Length = 2
+        this.studioPid := this.studio ? Integer(A_Args[2]) : 0
         this.bound := 0
         this.hidden := 0
 
         this.gui := Gui(, "Macro Wolvesville")
         this.gui.SetFont("s10", "Segoe UI")
-        this.gui.AddText(, "Mở app Wolvesville, chọn cửa sổ trong danh sách rồi khóa HWND.")
-        this.list := this.gui.AddListView("xm w746 r9 -Multi", ["Loại", "Tiêu đề cửa sổ", "Tiến trình", "HWND"])
-        for column, width in [92, 362, 164, 104]
+        this.tabs := this.gui.AddTab3("x14 y14 w812 h582", ["Điều khiển", "Vùng và ảnh", "Set up", "Quản lý nhóm", "Điều kiện"])
+        this.tabs.UseTab(1)
+        this.gui.AddText("x30 y55 w779", "Chọn cửa sổ Wolvesville rồi khóa HWND.")
+        this.list := this.gui.AddListView("x30 y82 w779 h202 -Multi", ["Loại", "Tiêu đề cửa sổ", "Tiến trình", "HWND"])
+        WolvesvilleLists.Register(this.list, , (*) => this.Bind())
+        for column, width in [92, 374, 175, 114]
             this.list.ModifyCol(column, width)
 
-        this.gui.AddButton("xm w112", "Quét lại").OnEvent("Click", ObjBindMethod(this, "ManualRefresh"))
+        this.gui.AddButton("x30 y297 w112", "Quét lại").OnEvent("Click", ObjBindMethod(this, "ManualRefresh"))
         this.bindButton := this.gui.AddButton("x+8 yp w112", "Khóa HWND")
         this.unlockButton := this.gui.AddButton("x+8 yp w112", "Bỏ khóa")
-        this.offscreenButton := this.gui.AddButton("x+8 yp w132", "Đẩy khỏi màn hình")
+        this.boundText := this.gui.AddText("x30 y336 w779", "")
+        this.status := this.gui.AddText("x30 y359 w779 r2", "Danh sách tự cập nhật mỗi 2 giây.")
+        WolvesvilleLine(this.gui, 30, 399, 779)
+        this.offscreenButton := this.gui.AddButton("x30 y413 w132", "Đẩy khỏi màn hình")
         this.bottomButton := this.gui.AddButton("x+8 yp w118", "Đưa xuống đáy")
         this.restoreButton := this.gui.AddButton("x+8 yp w112", "Khôi phục")
-
-        this.boundText := this.gui.AddText("xm w746", "")
-        this.status := this.gui.AddText("xm w746 r2", "Danh sách tự cập nhật mỗi 2 giây.")
         this.macro := WolvesvilleMacro(this)
+        this.tabs.UseTab()
         this.bindButton.OnEvent("Click", ObjBindMethod(this, "Bind"))
-        this.list.OnEvent("DoubleClick", ObjBindMethod(this, "BindFromRow"))
         this.unlockButton.OnEvent("Click", ObjBindMethod(this, "Unlock"))
         this.offscreenButton.OnEvent("Click", ObjBindMethod(this, "Hide", "offscreen"))
         this.bottomButton.OnEvent("Click", ObjBindMethod(this, "Hide", "bottom"))
@@ -46,7 +62,8 @@ class WolvesvilleWindows {
         this.Refresh()
         Critical("Off")
         this.UpdateControls()
-        this.gui.Show()
+        if !this.studio
+            this.gui.Show("w840 h610")
         SetTimer(ObjBindMethod(this, "Refresh"), 2000)
     }
 
@@ -63,8 +80,12 @@ class WolvesvilleWindows {
                 title := WinGetTitle(hwnd)
                 if title = ""
                     continue
+                if this.studio && WinGetPID(hwnd) = this.studioPid
+                    continue
                 process := ""
                 try process := WinGetProcessName(hwnd)
+                if title = "Macro Wolvesville" && RegExMatch(process, "i)^AutoHotkey.*\.exe$")
+                    continue
                 isGame := RegExMatch(process, "i)^wolvesville(?:[-_ ].*)?\.exe$")
                     || RegExMatch(title, "i)\bWolvesville\b")
                 windows[hwnd] := {title: title, process: process, isGame: isGame}
@@ -118,11 +139,6 @@ class WolvesvilleWindows {
         this.status.Text := "Đã quét " this.windows.Count " cửa sổ."
     }
 
-    BindFromRow(control, row) {
-        if row
-            this.Bind()
-    }
-
     Bind(*) {
         Critical()
         if this.bound
@@ -141,7 +157,7 @@ class WolvesvilleWindows {
             this.bound := {hwnd: hwnd, pid: pid, thread: thread,
                 className: WinGetClass(hwnd), title: WinGetTitle(hwnd)}
             this.UpdateControls()
-            this.status.Text := "Đã khóa cửa sổ. Mở Tùy chỉnh để lưu ảnh mẫu cho các nút."
+            this.status.Text := "Đã khóa cửa sổ. Mở Vùng và ảnh để chụp mẫu."
         } catch as err {
             this.status.Text := err.Message
             this.Refresh()
@@ -279,38 +295,45 @@ class WolvesvilleMacro {
     __New(manager) {
         this.manager := manager
         this.resources := A_ScriptDir "\Resources"
-        this.steps := [
-            {label: "Play", file: "play.png"},
-            {label: "Custom Game", file: "custom-game.png"},
-            {label: "Create Game", file: "create-game.png"},
-            {label: "Start Game", file: "start-game.png"},
-            {label: "Về phòng sau trận", file: "return-room.png"},
-            {label: "Dấu hiệu đã về phòng (tùy chọn)", file: "room.png"}
-        ]
+        this.setup := WolvesvilleSetup(this)
+        this.steps := this.setup.steps
         this.state := "idle"
-        this.templates := []
-        this.settings := 0
+        this.setup.templates := Map()
         this.capture := 0
         this.interval := 450
         this.tolerance := 8
         this.poll := ObjBindMethod(this, "Scan")
-        this.drag := ObjBindMethod(this, "TrackDrag")
+        this.startCheck := ObjBindMethod(this, "Scan")
+        this.selectionWatchTimer := ObjBindMethod(this, "WatchSelection")
+        this.selectionMouseHandler := ObjBindMethod(this, "SelectionMouse")
+        for message in [0x0200, 0x0201, 0x0202]
+            OnMessage(message, this.selectionMouseHandler)
+        this.rules := WolvesvilleRules(this)
+        this.rules.actions.AddLegacySetupGroup()
 
         gui := manager.gui
-        this.startButton := gui.AddButton("xm w112", "Bắt đầu")
+        WolvesvilleLine(gui, 30, 453, 779)
+        this.startButton := gui.AddButton("x30 y467 w112", "Bắt đầu")
         this.pauseButton := gui.AddButton("x+8 yp w132", "Tạm ngưng (F8)")
         this.stopButton := gui.AddButton("x+8 yp w132", "Kết thúc (F9)")
-        this.settingsButton := gui.AddButton("x+8 yp w112", "Tùy chỉnh")
-        this.message := gui.AddText("xm w746 r2", "Mở Tùy chỉnh để lưu ảnh của 5 nút trước lần chạy đầu tiên.")
+        this.message := gui.AddText("x30 y508 w779 r2", "Sau khi khóa cửa sổ, đi lần lượt từ Vùng và ảnh đến Điều kiện.")
+        this.liveStatus := gui.AddText("x30 y547 w779 r2", "")
         this.startButton.OnEvent("Click", ObjBindMethod(this, "Start"))
         this.pauseButton.OnEvent("Click", ObjBindMethod(this, "Pause"))
         this.stopButton.OnEvent("Click", (*) => this.Stop())
-        this.settingsButton.OnEvent("Click", ObjBindMethod(this, "OpenSettings"))
+        manager.tabs.UseTab(2)
+        this.library := WolvesvilleLibrary(this, gui)
+        manager.tabs.UseTab(3)
+        this.BuildSettings(gui)
+        manager.tabs.UseTab(4)
+        this.rules.actions.Build(gui)
+        manager.tabs.UseTab(5)
+        this.rules.Build(gui)
+        manager.tabs.OnEvent("Change", (*) => this.TabChanged())
     }
 
     IsOwnWindow(hwnd) {
         return hwnd = this.manager.gui.Hwnd
-            || (this.settings && hwnd = this.settings.Hwnd)
             || (this.capture && hwnd = this.capture.overlay.Hwnd)
     }
 
@@ -323,52 +346,62 @@ class WolvesvilleMacro {
         this.pauseButton.Enabled := this.state != "idle"
         this.pauseButton.Text := this.state = "paused" ? "Tiếp tục (F8)" : "Tạm ngưng (F8)"
         this.stopButton.Enabled := this.state != "idle"
-        this.settingsButton.Enabled := !this.IsBusy()
+    }
+
+    ShowTab(index) {
+        this.manager.tabs.Choose(index)
+        this.TabChanged()
+    }
+
+    TabChanged() {
+        index := this.manager.tabs.Value
+        if index != 1 && this.IsBusy() {
+            this.manager.tabs.Choose(1)
+            return
+        }
+        if index = 2
+            this.library.Refresh()
+        if index = 3 {
+            this.setup.RefreshPickers()
+            if !this.setup.editor
+                this.setup.Refresh(this.sample.Value)
+        }
+        if index = 5
+            this.rules.RefreshPickers()
     }
 
     OpenSettings(*) {
-        if this.IsBusy()
-            return
-        if !this.settings {
-            panel := Gui("+Owner" this.manager.gui.Hwnd, "Tùy chỉnh macro Wolvesville")
-            panel.SetFont("s10", "Segoe UI")
-            panel.AddText("w570 r2", "Mở màn hình có nút trong game. Chọn mẫu bên dưới, bấm Chụp mẫu rồi kéo quanh phần cố định bên trong nút.")
-            names := []
-            for step in this.steps
-                names.Push(step.label)
-            this.sample := panel.AddDropDownList("xm w318 Choose1", names)
-            panel.AddButton("x+8 yp w125", "Chụp mẫu").OnEvent("Click", ObjBindMethod(this, "BeginCapture"))
-            this.sample.OnEvent("Change", (*) => this.UpdateSampleStatus())
-            this.sampleStatus := panel.AddText("xm w570 r2", "")
-            panel.AddText("xm", "Khoảng quét (ms)")
-            this.intervalEdit := panel.AddEdit("x+8 yp-3 w62 Number Limit4", this.interval)
-            panel.AddText("x+18 yp+3", "Sai lệch màu (0–80)")
-            this.toleranceEdit := panel.AddEdit("x+8 yp-3 w48 Number Limit2", this.tolerance)
-            panel.AddButton("xm w125", "Áp dụng").OnEvent("Click", ObjBindMethod(this, "SaveSettings"))
-            this.settings := panel
-            panel.OnEvent("Close", (*) => panel.Hide())
-            panel.OnEvent("Escape", (*) => panel.Hide())
-        }
-        this.UpdateSampleStatus()
-        this.settings.Show()
+        this.ShowTab(3)
+    }
+
+    BuildSettings(window) {
+        panel := this.settings := WolvesvillePane(window)
+        panel.AddText("x30 y55 w779", "Bước ngoài trận")
+        this.sample := panel.AddListBox("x30 y82 w779 h236", [])
+        this.sample.OnEvent("Change", (*) => this.UpdateSampleStatus())
+        WolvesvilleLists.Register(this.sample, ObjBindMethod(this, "UpdateSampleStatus"), ObjBindMethod(this.setup, "Edit"))
+        this.setup.AddControls(panel)
+        this.sampleStatus := panel.AddText("x30 y369 w779 r2", "")
+        WolvesvilleLine(panel, 30, 412, 779)
+        this.setup.BuildEditor(window)
+        this.setup.Refresh()
     }
 
     UpdateSampleStatus(note := "") {
-        step := this.steps[this.sample.Value]
-        fileStatus := FileExist(this.resources "\" step.file) ? "Đã có mẫu" : "Chưa có mẫu"
-        this.sampleStatus.Text := note ? note : fileStatus " — Resources\" step.file
-    }
-
-    SaveSettings(*) {
-        interval := this.intervalEdit.Value
-        tolerance := this.toleranceEdit.Value
-        if !IsInteger(interval) || interval < 150 || interval > 5000
-            return this.UpdateSampleStatus("Khoảng quét phải từ 150 đến 5000 ms.")
-        if !IsInteger(tolerance) || tolerance < 0 || tolerance > 80
-            return this.UpdateSampleStatus("Sai lệch màu phải từ 0 đến 80.")
-        this.interval := Integer(interval)
-        this.tolerance := Integer(tolerance)
-        this.UpdateSampleStatus("Đã áp dụng thông số cho phiên chạy này.")
+        index := this.sample.Value
+        this.setup.UpdateSelection(index)
+        step := index ? this.steps[index] : 0
+        if note {
+            this.sampleStatus.Text := note
+        } else if !step {
+            this.sampleStatus.Text := "Bấm + Bước để tạo mới hoặc chọn một bước để chỉnh sửa."
+        } else if step.source = 2 {
+            this.sampleStatus.Text := "Đọc vùng " step.region " — " step.pattern
+        } else {
+            count := this.SamplePaths(step.file).Length
+            fileStatus := count ? count " mẫu" : "Chưa chụp • mở Vùng và ảnh"
+            this.sampleStatus.Text := fileStatus " — Resources\" step.file
+        }
     }
 
     Start(*) {
@@ -382,25 +415,20 @@ class WolvesvilleMacro {
         if this.manager.hidden
             return
         try {
-            for index, step in this.steps {
-                path := this.resources "\" step.file
-                if index = 6 && !FileExist(path)
-                    break
-                if !FileExist(path)
-                    throw Error("Chưa có ảnh mẫu cho " step.label ". Mở Tùy chỉnh để chụp mẫu.")
-                bitmap := LoadPicture(path)
-                if !bitmap
-                    throw Error("Không mở được ảnh mẫu " step.file ".")
-                this.templates.Push(ScreenBitmap.FromHandle(bitmap))
-            }
-            if this.settings
-                this.settings.Hide()
-            this.step := 1
+            this.setup.Prepare()
+            this.ShowTab(1)
+            this.setup.Close()
+            this.rules.Close()
+            this.rules.Prepare()
+            this.step := this.setup.entry
+            this.verifying := false
             this.match := 0
+            this.homeMatch := 0
+            this.matchReady := 0
             this.nextScan := A_TickCount + 600
             this.state := "running"
             this.manager.UpdateControls()
-            this.message.Text := "Đang tìm Play. F8 tạm ngưng, F9 kết thúc."
+            this.message.Text := "Đang tìm " this.steps[this.step].label ". F8 tạm ngưng, F9 kết thúc."
             WinActivate(this.manager.bound.hwnd)
             SetTimer(this.poll, this.interval)
         } catch as err {
@@ -412,8 +440,12 @@ class WolvesvilleMacro {
         Critical()
         if this.state = "running" {
             SetTimer(this.poll, 0)
+            SetTimer(this.startCheck, 0)
             this.state := "paused"
             this.match := 0
+            this.homeMatch := 0
+            this.rules.ResetScan()
+            this.rules.actions.tx.Invalidate()
             this.message.Text := "Đã tạm ngưng ở bước " this.steps[this.step].label ". Bấm F8 để tiếp tục."
         } else if this.state = "paused" {
             if !this.manager.CheckBinding()
@@ -429,8 +461,11 @@ class WolvesvilleMacro {
     Stop(message := "Đã kết thúc macro.") {
         Critical()
         SetTimer(this.poll, 0)
+        SetTimer(this.startCheck, 0)
         this.state := "idle"
-        this.templates := []
+        this.setup.templates := Map()
+        this.rules.Release()
+        this.liveStatus.Text := ""
         this.message.Text := message
         this.manager.UpdateControls()
     }
@@ -442,44 +477,84 @@ class WolvesvilleMacro {
         hwnd := this.manager.bound.hwnd
         if !WinActive(hwnd) {
             this.match := 0
+            this.homeMatch := 0
+            this.rules.ResetScan()
+            this.rules.actions.ClearLive()
+            this.rules.actions.tx.Invalidate()
+            this.liveStatus.Text := ""
             this.message.Text := "Đang chờ cửa sổ Wolvesville đã khóa được đưa ra trước."
             return
         }
         try {
             area := this.VisibleClient(hwnd)
-            verifyRoom := this.step = 6
-            template := this.templates[verifyRoom && this.templates.Length = 5 ? 4 : this.step]
+            if !area
+                return
+            client := this.ClientArea(hwnd)
+            cache := Map()
+            if this.step != this.setup.entry && this.RecoverHome(hwnd, area, client, cache)
+                return
+            verifyRoom := this.verifying
+            inMatch := !verifyRoom && this.step = this.setup.after && A_TickCount >= this.matchReady
+                && !this.setup.Find(this.setup.start, hwnd, area, client, cache)
+            if inMatch {
+                this.rules.RefreshSignals(hwnd, client, cache)
+            } else {
+                this.rules.actions.ClearLive()
+                this.rules.actions.tx.Sample(hwnd, client, cache)
+                this.rules.actions.Report()
+            }
             if verifyRoom
                 this.message.Text := "Đã bấm nút về phòng. Đang chờ nhận diện giao diện phòng."
-            else if this.step = 5
-                this.message.Text := "Đang chờ bạn chơi xong và nút về phòng xuất hiện."
+            else if this.step = this.setup.after
+                this.message.Text := "Đang theo dõi trận. Chờ bước " this.steps[this.step].label "."
             else
                 this.message.Text := "Đang tìm nút " this.steps[this.step].label "…"
-            if !area || area.w < template.w || area.h < template.h {
+            group := this.steps[this.step].group
+            ready := this.rules.actions.IsActive(group)
+            if !ready
+                this.message.Text := "Đang chờ Receive của nhóm " group "."
+            found := ready
+                ? this.setup.Find(this.step, hwnd, area, client, cache) : 0
+            if !found {
                 this.match := 0
+                if inMatch
+                    this.rules.RunFrame(hwnd, client, cache)
                 return
             }
-            if !ImageSearch(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
-                "*" this.tolerance " HBITMAP:*" template.handle) {
-                this.match := 0
-                return
-            }
-            if !WinActive(hwnd) || !this.OwnsArea(hwnd, x, y, template.w, template.h) {
-                this.match := 0
-                return
-            }
+            x := found.x
+            y := found.y
             if !this.match || Abs(x - this.match.x) > 3 || Abs(y - this.match.y) > 3 {
-                this.match := {x: x, y: y}
+                this.match := {x: x, y: y, since: A_TickCount}
+                if !verifyRoom && this.step = this.setup.start
+                    SetTimer(this.startCheck, -1500)
                 return
             }
             if verifyRoom {
-                this.Stop("Đã xác nhận trở lại phòng. Macro đã kết thúc.")
+                this.step := this.setup.start
+                this.verifying := false
+                this.match := 0
+                this.rules.ResetRound()
+                this.message.Text := "Đã trở lại phòng. Đang chờ Start Game."
                 return
             }
-            if GetKeyState("LButton", "P")
+            if this.step = this.setup.start && A_TickCount - this.match.since < 1500
                 return
-            Click(x + template.w // 2, y + template.h // 2)
-            this.step += 1
+            if !this.steps[this.step].wait {
+                if GetKeyState("LButton", "P") || !WinActive(hwnd) || !this.OwnsArea(hwnd, x, y, found.w, found.h)
+                    return
+                Click(x + found.w // 2, y + found.h // 2)
+            }
+            if this.step = this.setup.start {
+                SetTimer(this.startCheck, 0)
+                this.rules.ResetRound(true)
+                this.matchReady := A_TickCount + 2000
+            }
+            if this.setup.next.Has(this.step) {
+                this.step := this.setup.next[this.step]
+            } else {
+                this.step := this.setup.confirm
+                this.verifying := true
+            }
             this.match := 0
             this.nextScan := A_TickCount + 700
         } catch as err {
@@ -487,7 +562,62 @@ class WolvesvilleMacro {
         }
     }
 
+    Find(hwnd, area, templates) {
+        if !area
+            return 0
+        for sample in templates {
+            bitmap := sample.bitmap
+            if area.w < bitmap.w || area.h < bitmap.h
+                continue
+            if ImageSearch(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
+                "*" this.tolerance " HBITMAP:*" bitmap.handle)
+                && WinActive(hwnd) && this.OwnsArea(hwnd, x, y, bitmap.w, bitmap.h)
+                return {x: x, y: y, w: bitmap.w, h: bitmap.h, label: sample.label}
+        }
+        return 0
+    }
+
+    RecoverHome(hwnd, area, client, cache) {
+        if this.setup.entry = this.setup.start
+            return false
+        play := this.setup.Find(this.setup.entry, hwnd, area, client, cache)
+        home := this.setup.home
+        if !play || (home && !this.setup.Find(home, hwnd, area, client, cache)) {
+            this.homeMatch := 0
+            return false
+        }
+        if !this.homeMatch {
+            this.homeMatch := A_TickCount
+            this.rules.ResetScan()
+            return true
+        }
+        if A_TickCount - this.homeMatch >= 1000 {
+            this.step := this.setup.entry
+            this.verifying := false
+            this.match := 0
+            this.homeMatch := 0
+            SetTimer(this.startCheck, 0)
+            this.rules.ResetRound()
+            this.liveStatus.Text := ""
+            this.message.Text := "Đã nhận ra màn hình chính. Đang tạo lại phòng."
+        }
+        return true
+    }
+
     VisibleClient(hwnd) {
+        client := this.ClientArea(hwnd)
+        x := client.x
+        y := client.y
+        desktopX := SysGet(76)
+        desktopY := SysGet(77)
+        left := Max(x, desktopX)
+        top := Max(y, desktopY)
+        right := Min(x + client.w, desktopX + SysGet(78))
+        bottom := Min(y + client.h, desktopY + SysGet(79))
+        return right > left && bottom > top ? {x: left, y: top, w: right - left, h: bottom - top} : 0
+    }
+
+    ClientArea(hwnd) {
         rect := Buffer(16)
         point := Buffer(8, 0)
         if !DllCall("GetClientRect", "Ptr", hwnd, "Ptr", rect, "Int")
@@ -495,13 +625,7 @@ class WolvesvilleMacro {
             throw OSError()
         x := NumGet(point, 0, "Int")
         y := NumGet(point, 4, "Int")
-        desktopX := SysGet(76)
-        desktopY := SysGet(77)
-        left := Max(x, desktopX)
-        top := Max(y, desktopY)
-        right := Min(x + NumGet(rect, 8, "Int"), desktopX + SysGet(78))
-        bottom := Min(y + NumGet(rect, 12, "Int"), desktopY + SysGet(79))
-        return right > left && bottom > top ? {x: left, y: top, w: right - left, h: bottom - top} : 0
+        return {x: x, y: y, w: NumGet(rect, 8, "Int"), h: NumGet(rect, 12, "Int")}
     }
 
     OwnsArea(hwnd, x, y, w, h) {
@@ -514,113 +638,256 @@ class WolvesvilleMacro {
         return true
     }
 
-    BeginCapture(*) {
+    ResourceFiles(includePending := false) {
+        sources := Map()
+        sources.CaseSense := "Off"
+        Loop Files, this.resources "\*.png"
+            sources[A_LoopFileName] := true
+        Loop Files, this.resources "\Variants\*", "D" {
+            file := A_LoopFileName ".png"
+            if !sources.Has(file) && this.SamplePaths(file).Length
+                sources[file] := true
+        }
+        if includePending {
+            for step in this.steps
+                if step.source = 1 && step.file
+                    sources[step.file] := true
+            for rule in this.rules.rules
+                for condition in rule.conditions
+                    if this.rules.IsImageCondition(condition.kind) && condition.value
+                        sources[condition.value] := true
+            for item in this.rules.actions.tx.items
+                if item.source = 1 && item.value
+                    sources[item.value] := true
+            if this.rules.editor
+                for condition in this.rules.draft
+                    if this.rules.IsImageCondition(condition.kind) && condition.value
+                        sources[condition.value] := true
+        }
+        files := []
+        for name in sources
+            files.Push(name)
+        return files
+    }
+
+    SamplePaths(file) {
+        samples := []
+        if !RegExMatch(file, 'i)^[^\\/:*?"<>|]+\.png$')
+            return samples
+        primary := this.resources "\" file
+        if FileExist(primary) && !DirExist(primary)
+            samples.Push({path: primary, label: "mẫu gốc", number: 0})
+        if !RegExMatch(file, "i)^[a-z0-9_-]+\.png$")
+            return samples
+        folder := this.resources "\Variants\" SubStr(file, 1, -4)
+        numbers := ""
+        Loop Files, folder "\*.png", "F"
+            if RegExMatch(A_LoopFileName, "^[1-9][0-9]{0,8}\.png$")
+                numbers .= SubStr(A_LoopFileName, 1, -4) "`n"
+        if numbers {
+            for number in StrSplit(Sort(RTrim(numbers, "`n"), "N"), "`n")
+                samples.Push({path: folder "\" number ".png", label: "biến thể " number, number: Integer(number)})
+        }
+        return samples
+    }
+
+    LoadSamples(file) {
+        samples := []
+        for sample in this.SamplePaths(file) {
+            try bitmap := ScreenBitmap.FromHandle(LoadPicture(sample.path))
+            catch {
+                throw Error("Không đọc được " file " (" sample.label ").")
+            }
+            samples.Push({bitmap: bitmap, label: sample.label})
+        }
+        return samples
+    }
+
+    NextResourceName(prefix) {
+        used := Map()
+        used.CaseSense := "Off"
+        for file in this.ResourceFiles(true)
+            used[file] := true
+        index := 1
+        while used.Has(prefix "-" index ".png")
+            index += 1
+        return prefix "-" index ".png"
+    }
+
+    SaveSample(file, capture, left, top, width, height) {
+        capture.overlay.Hide()
+        WinActivate(capture.hwnd)
+        if !WinWaitActive(capture.hwnd, , 2)
+            throw Error("Không thể kiểm tra vùng ảnh trên cửa sổ Wolvesville.")
+        client := this.ClientArea(capture.hwnd)
+        if client.x != capture.client.x || client.y != capture.client.y
+            || client.w != capture.client.w || client.h != capture.client.h
+            throw Error("Cửa sổ đã đổi vị trí hoặc kích thước. Hãy chụp lại.")
+        if !this.OwnsArea(capture.hwnd, capture.area.x + left, capture.area.y + top, width, height)
+            throw Error("Vùng ảnh đã chọn bị che. Hãy bỏ phần bị che rồi chụp lại.")
+        cropped := ScreenBitmap.Copy(width, height, left, top, capture.frozen.handle)
+        return this.StoreSample(file, cropped)
+    }
+
+    StoreSample(file, bitmap) {
+        if !RegExMatch(file, "i)^[a-z0-9_-]+\.png$")
+            throw Error("Tên ảnh PNG không hợp lệ.")
+        samples := this.SamplePaths(file)
+        if !samples.Length {
+            DirCreate(this.resources)
+            bitmap.SavePng(this.resources "\" file)
+            return "Đã chụp mẫu gốc cho " file "."
+        }
+        folder := this.resources "\Variants\" SubStr(file, 1, -4)
+        DirCreate(folder)
+        number := samples[-1].number + 1
+        bitmap.SavePng(folder "\" number ".png")
+        return Format("Đã thêm biến thể {} cho {}. Tổng cộng {} mẫu.", number, file, samples.Length + 1)
+    }
+
+    CaptureRegion(panel, report, save) {
         Critical()
         if this.IsBusy()
             return
-        if !this.manager.CheckBinding() || this.manager.hidden
-            return this.UpdateSampleStatus("Hãy khóa và hiện cửa sổ Wolvesville trước khi chụp.")
+        if !this.manager.CheckBinding()
+            return report.Call("Chưa khóa cửa sổ. Vào Điều khiển, chọn Wolvesville rồi bấm Khóa HWND.")
+        if this.manager.hidden && !this.manager.TryRestore()
+            return report.Call("Không thể hiện cửa sổ đã ẩn. Bấm Khôi phục trong Điều khiển rồi thử lại.")
 
         hwnd := this.manager.bound.hwnd
-        this.settings.Hide()
+        panel.Hide()
         overlay := 0
         try {
             WinActivate(hwnd)
             if !WinWaitActive(hwnd, , 2)
                 throw Error("Không thể đưa cửa sổ Wolvesville ra trước.")
+            Sleep(100)
             DllCall("dwmapi\DwmFlush", "Int")
             area := this.VisibleClient(hwnd)
-            if !area || !WinActive(hwnd) || !this.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
-                throw Error("Hãy để trọn vùng game hiển thị và bỏ các cửa sổ đang che nó.")
+            client := this.ClientArea(hwnd)
+            if !area || !WinActive(hwnd)
+                throw Error("Chưa thấy vùng game trên màn hình. Hãy mở cửa sổ Wolvesville rồi thử lại.")
             frozen := ScreenBitmap.Copy(area.w, area.h, area.x, area.y)
             overlay := Gui("+AlwaysOnTop -Caption +ToolWindow -DPIScale", "Kéo chọn ảnh mẫu")
             overlay.AddPicture("x0 y0 w" area.w " h" area.h, "HBITMAP:*" frozen.handle)
             overlay.SetFont("s10 cWhite", "Segoe UI")
-            overlay.AddText("x8 y8 Background262626", "  Kéo quanh nút • Esc hủy  ")
+            hint := overlay.AddText("x8 y8 Background262626", "  Giữ chuột trái và kéo • Esc để hủy  ")
             lines := []
             Loop 4
                 lines.Push(overlay.AddText("x0 y0 w1 h1 Hidden Background00E5FF"))
-            this.capture := {overlay: overlay, frozen: frozen, area: area, lines: lines,
-                sample: this.sample.Value, start: 0}
-            overlay.OnEvent("Escape", (*) => this.EndCapture("Đã hủy chụp mẫu."))
-            overlay.OnEvent("Close", (*) => this.EndCapture("Đã hủy chụp mẫu."))
+            this.capture := {overlay: overlay, frozen: frozen, area: area, lines: lines, hint: hint,
+                client: client, hwnd: hwnd, panel: panel, report: report, save: save, start: 0, focusLostAt: 0}
+            overlay.OnEvent("Escape", (*) => this.EndCapture("Đã hủy chọn vùng."))
+            overlay.OnEvent("Close", (*) => this.EndCapture("Đã hủy chọn vùng."))
             overlay.Show(Format("x{} y{} w{} h{}", area.x, area.y, area.w, area.h))
+            if !WinActive(overlay.Hwnd)
+                WinActivate(overlay.Hwnd)
+            if !WinWaitActive(overlay.Hwnd, , 1)
+                throw Error("Không thể mở lớp kéo chọn vùng.")
             this.manager.UpdateControls()
-            SetTimer(this.drag, 16)
+            SetTimer(this.selectionWatchTimer, 100)
         } catch as err {
             if this.capture
                 this.EndCapture(err.Message)
             else {
                 if overlay
                     overlay.Destroy()
-                this.settings.Show()
-                this.UpdateSampleStatus(err.Message)
+                if !this.manager.studio
+                    panel.Show()
+                report.Call(err.Message)
             }
         }
     }
 
-    TrackDrag() {
-        Critical()
+    WatchSelection() {
         capture := this.capture
         if !capture
             return
-        if !WinActive(capture.overlay.Hwnd) {
-            this.EndCapture("Đã hủy chụp vì cửa sổ chọn vùng mất tiêu điểm.")
-            return
+        if WinActive(capture.overlay.Hwnd) {
+            capture.focusLostAt := 0
+        } else if !capture.focusLostAt {
+            capture.focusLostAt := A_TickCount
+        } else if A_TickCount - capture.focusLostAt >= 650 {
+            this.EndCapture("Đã hủy vì lớp chọn vùng mất tiêu điểm.")
         }
-        pressed := GetKeyState("LButton", "P")
-        MouseGetPos(&screenX, &screenY)
-        x := Max(0, Min(capture.area.w - 1, screenX - capture.area.x))
-        y := Max(0, Min(capture.area.h - 1, screenY - capture.area.y))
-        if !capture.start {
-            if pressed && x = screenX-capture.area.x && y = screenY-capture.area.y
-                capture.start := {x: x, y: y}
+    }
+
+    SelectionMouse(wParam, lParam, message, hwnd) {
+        capture := this.capture
+        if !capture
             return
+        overlay := capture.overlay.Hwnd
+        if hwnd != overlay && !DllCall("IsChild", "Ptr", overlay, "Ptr", hwnd, "Int")
+            return
+        if message != 0x0201 && !capture.start
+            return
+        Critical()
+        mouse := Buffer(4)
+        NumPut("UInt", lParam & 0xFFFFFFFF, mouse)
+        point := Buffer(8)
+        NumPut("Int", NumGet(mouse, 0, "Short"), "Int", NumGet(mouse, 2, "Short"), point)
+        if hwnd != overlay {
+            DllCall("ClientToScreen", "Ptr", hwnd, "Ptr", point)
+            DllCall("ScreenToClient", "Ptr", overlay, "Ptr", point)
+        }
+        x := Max(0, Min(capture.area.w - 1, NumGet(point, 0, "Int")))
+        y := Max(0, Min(capture.area.h - 1, NumGet(point, 4, "Int")))
+        if message = 0x0201 {
+            capture.start := {x: x, y: y}
+            DllCall("SetCapture", "Ptr", overlay, "Ptr")
+            return 0
         }
         left := Min(x, capture.start.x)
         top := Min(y, capture.start.y)
         width := Abs(x - capture.start.x) + 1
         height := Abs(y - capture.start.y) + 1
-        if pressed {
+        if message = 0x0200 {
             capture.lines[1].Move(left, top, width, 2)
             capture.lines[2].Move(left, top+height-1, width, 2)
             capture.lines[3].Move(left, top, 2, height)
             capture.lines[4].Move(left+width-1, top, 2, height)
             for line in capture.lines
                 line.Visible := true
-            return
+            return 0
         }
+        capture.start := 0
+        DllCall("ReleaseCapture")
         if width < 8 || height < 8 {
-            this.EndCapture("Vùng quá nhỏ. Hãy chọn vùng ít nhất 8 × 8 điểm ảnh.")
-            return
+            for line in capture.lines
+                line.Visible := false
+            capture.hint.Text := "  Vùng quá nhỏ. Kéo lại ít nhất 8 × 8 điểm ảnh • Esc để hủy  "
+            return 0
         }
         try {
-            step := this.steps[capture.sample]
-            DirCreate(this.resources)
-            cropped := ScreenBitmap.Copy(width, height, left, top, capture.frozen.handle)
-            cropped.SavePng(this.resources "\" step.file)
-            this.EndCapture("Đã lưu Resources\" step.file)
+            this.EndCapture(capture.save.Call(capture, left, top, width, height))
         } catch as err {
-            this.EndCapture("Không lưu được ảnh mẫu. " err.Message)
+            this.EndCapture("Không lưu được vùng chọn. " err.Message)
         }
+        return 0
     }
 
     EndCapture(note := "") {
-        SetTimer(this.drag, 0)
+        SetTimer(this.selectionWatchTimer, 0)
         if !this.capture
             return
-        this.capture.overlay.Destroy()
+        capture := this.capture
         this.capture := 0
+        if DllCall("GetCapture", "Ptr") = capture.overlay.Hwnd
+            DllCall("ReleaseCapture")
+        capture.overlay.Destroy()
         if note {
-            this.settings.Show()
-            this.UpdateSampleStatus(note)
+            if !this.manager.studio
+                capture.panel.Show()
+            capture.report.Call(note)
             this.manager.UpdateControls()
         }
     }
 
     Dispose() {
         SetTimer(this.poll, 0)
-        this.templates := []
+        SetTimer(this.startCheck, 0)
+        this.setup.templates := Map()
+        this.rules.Release()
         this.EndCapture()
     }
 }
@@ -637,6 +904,8 @@ class ScreenBitmap {
     }
 
     static FromHandle(handle) {
+        if !handle
+            throw Error("Không mở được ảnh mẫu.")
         info := Buffer(A_PtrSize = 8 ? 32 : 24, 0) ; BITMAP
         if !DllCall("gdi32\GetObjectW", "Ptr", handle, "Int", info.Size, "Ptr", info, "Int") {
             failure := OSError()
@@ -694,7 +963,7 @@ class ScreenBitmap {
         library := DllCall("LoadLibraryW", "WStr", "gdiplus.dll", "Ptr")
         if !library
             throw OSError()
-        temp := path ".tmp"
+        temp := path "." DllCall("GetCurrentProcessId", "UInt") ".tmp"
         try {
             result := DllCall("gdiplus\GdiplusStartup", "Ptr*", &token, "Ptr", input, "Ptr", 0, "Int")
             if result != 0
@@ -707,7 +976,7 @@ class ScreenBitmap {
             result := DllCall("gdiplus\GdipSaveImageToFile", "Ptr", image, "WStr", temp, "Ptr", png, "Ptr", 0, "Int")
             if result != 0
                 throw Error("GDI+ không ghi được PNG (" result ").")
-            FileMove(temp, path, true)
+            FileMove(temp, path)
         } finally {
             if image
                 DllCall("gdiplus\GdipDisposeImage", "Ptr", image)

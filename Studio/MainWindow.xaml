@@ -1,0 +1,58 @@
+<Window x:Class="WolvesvilleStudio.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Wolvesville Studio" Icon="Wolvesville.ico" Width="1160" Height="790" MinWidth="840" MinHeight="570"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" Background="{StaticResource Canvas}">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="ShellNavWidth" Width="210"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Border x:Name="ShellNavigation" Grid.Column="0" Background="White" BorderBrush="{StaticResource Border}" BorderThickness="0,0,1,0">
+            <DockPanel Margin="20,24,20,18">
+                <StackPanel DockPanel.Dock="Top" Margin="5,0,0,29">
+                    <TextBlock Text="Wolvesville" FontSize="21" FontWeight="Bold"/>
+                    <TextBlock Text="Macro Studio" Foreground="{StaticResource Muted}" Margin="0,2,0,0"/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Bottom" Margin="5,16,0,4">
+                    <TextBlock Text="F8   Tạm ngưng · tiếp tục" Foreground="{StaticResource Muted}"/>
+                    <TextBlock Text="F9   Kết thúc" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
+                </StackPanel>
+                <StackPanel x:Name="Navigation"/>
+            </DockPanel>
+        </Border>
+        <Grid Grid.Column="1" Margin="28,22,28,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0" Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock x:Name="Heading" FontSize="30" FontWeight="Bold" Text="Điều khiển"/>
+                    <TextBlock x:Name="Description" Foreground="{StaticResource Muted}" Margin="0,4,18,0"/>
+                </StackPanel>
+                <Border Grid.Column="1" Background="{StaticResource AccentSoft}" CornerRadius="11"
+                        Padding="11,6" VerticalAlignment="Top" Margin="0,5,0,0">
+                    <TextBlock x:Name="Connection" Text="Đang kết nối" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
+                </Border>
+            </Grid>
+            <Border x:Name="NoticePanel" Grid.Row="1" Background="{StaticResource AccentSoft}"
+                    CornerRadius="8" Padding="12,9" Margin="0,0,0,12" Visibility="Collapsed">
+                <TextBlock x:Name="Notice"/>
+            </Border>
+            <ScrollViewer x:Name="PageScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly" Focusable="False">
+                <StackPanel x:Name="ContentPane" Margin="0,0,4,0"/>
+            </ScrollViewer>
+            <Grid x:Name="ProgramPane" Grid.Row="2" Visibility="Collapsed"/>
+            <TextBlock x:Name="StatusLine" Grid.Row="3" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
+        </Grid>
+    </Grid>
+</Window>

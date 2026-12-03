@@ -1,0 +1,582 @@
+﻿class WolvesvilleStudioBridge {
+    __New(manager, pipeName, pid) {
+        if !RegExMatch(pipeName, "^WolvesvilleStudio-[0-9a-f]{32}$") || pid < 1
+            throw Error("Phiên kết nối Studio không hợp lệ.")
+        this.manager := manager
+        this.macro := manager.macro
+        this.rules := this.macro.rules
+        this.pid := pid
+        this.connected := false
+        this.buffer := Buffer(1048576)
+        ; Duplex, message mode, nonblocking reads, first instance, local clients only.
+        this.pipe := DllCall("CreateNamedPipeW", "WStr", "\\.\pipe\" pipeName,
+            "UInt", 0x00080003, "UInt", 0xF, "UInt", 1, "UInt", this.buffer.Size,
+            "UInt", this.buffer.Size, "UInt", 0, "Ptr", 0, "Ptr")
+        if this.pipe = -1
+            throw OSError()
+        this.poll := ObjBindMethod(this, "Read")
+        this.deadline := A_TickCount + 12000
+        SetTimer(this.poll, 30)
+    }
+
+    Read() {
+        if !this.connected {
+            DllCall("ConnectNamedPipe", "Ptr", this.pipe, "Ptr", 0)
+            code := A_LastError
+            client := 0
+            if DllCall("GetNamedPipeClientProcessId", "Ptr", this.pipe, "UInt*", &client, "Int") {
+                if client != this.pid {
+                    DllCall("DisconnectNamedPipe", "Ptr", this.pipe)
+                    return
+                }
+                this.connected := true
+            } else if code = 233 {
+                DllCall("DisconnectNamedPipe", "Ptr", this.pipe)
+            }
+            if !this.connected {
+                if A_TickCount >= this.deadline
+                    ExitApp()
+                return
+            }
+        }
+        bytes := 0
+        if !DllCall("ReadFile", "Ptr", this.pipe, "Ptr", this.buffer, "UInt", this.buffer.Size, "UInt*", &bytes, "Ptr", 0, "Int") {
+            if A_LastError = 109 || A_LastError = 233
+                ExitApp()
+            return
+        }
+        Critical()
+        try reply := this.Request(StrGet(this.buffer, bytes, "UTF-8"))
+        catch as err
+            reply := this.Record("error", err.Message)
+        size := StrPut(reply, "UTF-8")
+        if size > this.buffer.Size {
+            reply := this.Record("error", "Cấu hình lớn hơn giới hạn một lượt hiển thị.")
+            size := StrPut(reply, "UTF-8")
+        }
+        StrPut(reply, this.buffer, "UTF-8")
+        written := 0
+        DllCall("WriteFile", "Ptr", this.pipe, "Ptr", this.buffer, "UInt", size - 1, "UInt*", &written, "Ptr", 0)
+    }
+
+    Request(request) {
+        lines := StrSplit(request, Chr(10))
+        command := this.Split(lines.RemoveAt(1))
+        if command[1] = "state"
+            return this.State()
+        if command[1] = "quit"
+            ExitApp()
+        page := command[2]
+        if this.macro.IsBusy() && page != "control"
+            return this.View("control")
+        if command[1] = "view" {
+            if page = "library"
+                this.macro.library.Refresh()
+            if page = "setup"
+                this.macro.setup.Refresh()
+            if page = "blocks"
+                this.blockStatus := ""
+            return this.View(page)
+        }
+        if command[1] != "do" || command.Length != 4
+            throw Error("Lệnh Studio không hợp lệ.")
+        row := Max(0, Integer(command[4]))
+        if page = "blocks" {
+            pair := lines.Length ? this.Split(lines[1]) : []
+            target := pair.Length = 2 && pair[1] = "target" ? pair[2] : ""
+            return this.View(this.BlockAction(command[3], row, target))
+        }
+        if page = "program" {
+            if command[3] = "save"
+                this.SaveProgram(lines, row)
+            return this.View(command[3] = "back" ? "blocks" : "program")
+        }
+        this.Apply(page, lines)
+        page := this.Action(page, command[3], row)
+        return this.View(page)
+    }
+
+    State() {
+        m := this.macro
+        g := this.manager
+        return this.Record("state", m.state, m.capture ? 1 : 0, m.message.Text, m.liveStatus.Text,
+            g.boundText.Text, g.status.Text, m.startButton.Enabled, m.pauseButton.Enabled,
+            m.stopButton.Enabled, g.bindButton.Enabled, g.unlockButton.Enabled, g.offscreenButton.Enabled,
+            g.restoreButton.Enabled, m.library.status.Text)
+    }
+
+    Apply(page, lines) {
+        fields := this.Controls(page)
+        for line in lines {
+            pair := this.Split(line)
+            if pair.Length != 2 || !fields.Has(pair[1])
+                continue
+            entry := fields[pair[1]]
+            value := pair[2]
+            control := entry[2]
+            switch entry[1] {
+                case "check": control.Value := value = "1"
+                case "choice":
+                    if IsInteger(value) && value >= 1 && value <= entry[4].Length
+                        control.Choose(Integer(value))
+                case "editable":
+                    if control is Gui.ComboBox
+                        control.Text := value
+                    else
+                        control.Value := value
+                case "text": control.Value := value
+                case "checks":
+                    control.Modify(0, "-Check")
+                    for index in StrSplit(value, ",")
+                        if IsInteger(index) && index >= 1 && index <= control.GetCount()
+                            control.Modify(Integer(index), "Check")
+            }
+        }
+    }
+
+    Controls(page) {
+        m := this.macro
+        l := m.library
+        s := m.setup
+        r := this.rules
+        a := r.actions
+        t := a.tx
+        regions := r.RegionNames()
+        switch page {
+            case "library":
+                return Map("file", ["text", l.file, "Tên ảnh PNG", "Ví dụ wolf.png"],
+                    "region", ["text", l.name, "Tên vùng", "Ví dụ phase hoặc slot1"])
+            case "step":
+                groups := ["Không gán nhóm"]
+                for name in a.Names()
+                    groups.Push(name)
+                return Map("name", ["text", s.label, "Tên bước", "Ví dụ Xác nhận phòng"],
+                    "stage", ["choice", s.stage, "Giai đoạn", s.stages],
+                    "group", ["choice", s.groupPick, "Nhóm điều khiển", groups],
+                    "source", ["choice", s.source, "Cách nhận diện", ["Ảnh PNG", "OCR"]],
+                    "file", ["editable", s.file, "Ảnh trong Resources", m.ResourceFiles(true)],
+                    "region", ["editable", s.region, "Vùng nhận diện", regions],
+                    "pattern", ["text", s.pattern, "Biểu thức OCR", "Ví dụ i)^Join room$"],
+                    "wait", ["check", s.wait, "Chỉ chờ nhận diện"])
+            case "groups":
+                parents := ["Không có nhóm cha"]
+                for name in a.Names()
+                    parents.Push(name)
+                return Map("name", ["text", a.name, "Tên nhóm", "Ví dụ Vote"],
+                    "parent", ["choice", a.parent, "Nhóm cha", parents],
+                    "enabled", ["check", a.enabled, "Bật nhóm"],
+                    "mode", ["choice", a.receiveMode, "Cách kết hợp Receive", ["Bất kỳ tín hiệu", "Tất cả tín hiệu"]],
+                    "receive", ["checks", a.receive, "Tín hiệu cần nhận"],
+                    "interval", ["text", a.interval, "Quét Transmit (ms)", "450"],
+                    "tolerance", ["text", a.tolerance, "Sai lệch màu (0–80)", "8"])
+            case "transmit":
+                owners := ["Độc lập"]
+                for name in a.Names()
+                    owners.Push(name)
+                return Map("name", ["text", t.name, "Tên Transmit", "Ví dụ Đang bỏ phiếu"],
+                    "owner", ["choice", t.owner, "Nhóm phát", owners],
+                    "source", ["choice", t.source, "Cách nhận diện", ["Ảnh PNG", "OCR"]],
+                    "region", ["editable", t.region, "Vùng nhận diện", regions],
+                    "value", ["editable", t.value, "Ảnh PNG hoặc biểu thức OCR", m.ResourceFiles(true)],
+                    "mode", ["choice", t.mode, "Chế độ", t.modes],
+                    "stop", ["editable", t.stop, "Tín hiệu dừng cho Until", r.SignalNames()])
+            case "rule":
+                return Map("name", ["text", r.ruleName, "Tên luật", "Ví dụ Vote theo chat"],
+                    "group", ["choice", r.group, "Nhóm", a.Names()],
+                    "action", ["choice", r.action, "Hành động", r.actionTypes],
+                    "target", ["text", r.target, "Ô bấm hoặc vùng chat", "auto, slot7, chatbox"],
+                    "after", ["text", r.after, "Chạy sau luật khác", "Tên luật • tùy chọn"],
+                    "mode", ["choice", r.mode, "Cách kết hợp", r.modes],
+                    "enabled", ["check", r.ruleEnabled, "Bật luật"], "once", ["check", r.once, "Một lần mỗi trận"],
+                    "skill", ["check", r.skill, "Ưu tiên kỹ năng ban ngày"],
+                    "opening", ["check", r.opening, "Chỉ trong 10 giây đầu"],
+                    "exclude", ["check", r.exclude, "Bỏ qua ô mà luật trước đã bấm"])
+            case "condition":
+                values := m.ResourceFiles(true)
+                for option in ["Night", "Discussion", "Voting", "Voting > 5"]
+                    values.Push(option)
+                for name in r.SignalNames()
+                    values.Push(name)
+                return Map("kind", ["choice", r.kind, "Kiểu điều kiện", r.types],
+                    "region", ["editable", r.conditionRegion, "Vùng", regions],
+                    "value", ["editable", r.conditionValue, "Giá trị cần khớp", values],
+                    "gate", ["editable", r.conditionGate, "Chỉ xét khi có tín hiệu", r.SignalNames()],
+                    "enabled", ["check", r.conditionEnabled, "Bật điều kiện"])
+            default: return Map()
+        }
+    }
+
+    Action(page, action, row) {
+        m := this.macro
+        g := this.manager
+        l := m.library
+        s := m.setup
+        r := this.rules
+        a := r.actions
+        t := a.tx
+        switch page "/" action {
+            case "control/refresh": g.ManualRefresh()
+            case "control/bind":
+                if row {
+                    this.Select(g.list, row)
+                    g.Bind()
+                }
+            case "control/unlock": g.Unlock()
+            case "control/offscreen": g.Hide("offscreen")
+            case "control/bottom": g.Hide("bottom")
+            case "control/restore": g.ShowWindow()
+            case "control/start": m.Start()
+            case "control/pause": m.Pause()
+            case "control/stop": m.Stop()
+            case "library/capture": l.Capture()
+            case "library/draw": l.Draw()
+            case "library/test": l.Test()
+            case "library/deleteImage":
+                l.images.Choose(row)
+                l.DeleteImage()
+            case "library/deleteRegion":
+                l.regions.Choose(row)
+                l.DeleteArea()
+            case "setup/new", "setup/edit":
+                if action = "new" || row {
+                    s.Close()
+                    s.Edit(action = "new" ? 0 : row)
+                    return "step"
+                }
+            case "setup/delete", "setup/up", "setup/down":
+                m.sample.Choose(row)
+                if action = "delete"
+                    s.Delete()
+                else
+                    s.Move(action = "up" ? -1 : 1)
+            case "step/save":
+                s.Commit(s.editIndex)
+                return s.editor ? "step" : "setup"
+            case "step/back":
+                s.Close()
+                return "setup"
+            case "groups/select", "groups/new":
+                a.Select(action = "new" ? 0 : row)
+            case "groups/save": a.Commit()
+            case "groups/delete": a.Delete()
+            case "groups/settings": a.SaveSettings()
+            case "groups/transmit":
+                a.ShowTransmit(true)
+                return "transmit"
+            case "transmit/select", "transmit/new":
+                t.Select(action = "new" ? 0 : row)
+            case "transmit/save": t.Commit()
+            case "transmit/delete": t.Delete()
+            case "transmit/back":
+                a.ShowTransmit(false)
+                return "groups"
+            case "rules/new", "rules/edit":
+                if action = "new" || row {
+                    r.CloseEditor()
+                    r.EditRule(action = "new" ? 0 : row)
+                    return r.editor ? "rule" : "rules"
+                }
+            case "rules/delete", "rules/up", "rules/down":
+                this.Select(r.ruleList, row)
+                if action = "delete"
+                    r.DeleteRule()
+                else
+                    r.MoveRule(action = "up" ? -1 : 1)
+            case "rule/newCondition", "rule/editCondition":
+                if action = "newCondition" || row {
+                    r.EditCondition(action = "newCondition" ? 0 : row)
+                    return "condition"
+                }
+            case "rule/deleteCondition":
+                this.Select(r.conditionsList, row)
+                r.DeleteCondition()
+            case "rule/save":
+                r.CommitRule(r.ruleIndex)
+                return r.editor ? "rule" : "rules"
+            case "rule/back":
+                r.CloseEditor()
+                return "rules"
+            case "condition/save":
+                r.CommitCondition(r.conditionIndex)
+                return r.conditionPanel ? "condition" : "rule"
+            case "condition/back":
+                r.CloseCondition()
+                return "rule"
+        }
+        return page
+    }
+
+    Select(control, row) {
+        control.Modify(0, "-Select -Focus")
+        if row && row <= control.GetCount()
+            control.Modify(row, "Select Focus")
+    }
+
+    View(page) {
+        m := this.macro
+        g := this.manager
+        l := m.library
+        s := m.setup
+        r := this.rules
+        a := r.actions
+        t := a.tx
+        status := ""
+        data := ""
+        switch page {
+            case "control": data := this.Table("windows", g.list, ["Loại", "Tiêu đề", "Tiến trình", "HWND"])
+            case "library":
+                status := l.status.Text
+                data := this.Listbox("images", l.images, l.files) this.Listbox("regions", l.regions, l.areas)
+            case "setup":
+                status := m.sampleStatus.Text
+                data := this.Listbox("steps", m.sample)
+            case "step": status := s.status.Text
+            case "groups":
+                status := a.status.Text
+                data := this.Table("groups", a.list, ["Nhóm", "Nhóm cha", "Bật"], a.index)
+            case "transmit":
+                status := t.status.Text
+                data := this.Table("transmits", t.list, ["Transmit", "Nhóm phát", "Chế độ"], t.index)
+            case "rules":
+                status := r.status.Text
+                data := this.Table("rules", r.ruleList, ["Luật", "Nhóm", "Bật", "Hành động", "Logic"])
+            case "rule":
+                status := r.editorStatus.Text
+                data := this.Table("conditions", r.conditionsList, ["Điều kiện", "Vùng", "Giá trị"])
+            case "condition": status := r.hint.Text
+            case "blocks":
+                status := this.blockStatus
+                data := this.BlockRecords()
+            case "program":
+                if this.programIndex {
+                    rule := r.rules[this.programIndex]
+                    data := this.Record("program", rule.name, r.actionTypes[rule.action], rule.group)
+                    if r.programs.Has(rule)
+                        for item in rule.program
+                            data .= this.Record("instruction", item.depth, item.branch, item.kind, item.a, item.b, item.c,
+                                item.HasOwnProp("x") ? item.x : "", item.HasOwnProp("y") ? item.y : "")
+                } else {
+                    data := this.Record("program", "", "")
+                    for index, rule in r.rules
+                        if !r.programs.Has(rule)
+                            data .= this.Record("programTarget", index, rule.name)
+                }
+                data .= this.Record("signals", r.SignalNames()*)
+                status := this.programStatus
+            default: throw Error("Trang Studio không tồn tại.")
+        }
+        reply := this.Record("page", page, status) this.State() data
+        for id, entry in this.Controls(page) {
+            kind := entry[1]
+            control := entry[2]
+            if kind = "checks" {
+                reply .= this.Record("field", id, kind, entry[3], "", "")
+                Loop control.GetCount() {
+                    row := A_Index
+                    checked := control.GetNext(row - 1, "Checked") = row
+                    reply .= this.Record("check", id, checked, control.GetText(row, 1))
+                }
+            } else {
+                value := kind = "editable" && control is Gui.ComboBox ? control.Text : control.Value
+                hint := entry.Length > 3 && entry[4] is String ? entry[4] : ""
+                reply .= this.Record("field", id, kind, entry[3], value, hint)
+                if entry.Length > 3 && entry[4] is Array
+                    reply .= this.Record("options", id, entry[4]*)
+            }
+        }
+        return reply
+    }
+
+    BlockAction(action, row, target) {
+        m := this.macro
+        r := this.rules
+        a := r.actions
+        s := m.setup
+        this.blockStatus := ""
+        switch action {
+            case "newStep": return this.Action("setup", "new", 0)
+            case "editStep":
+                if row && row <= s.steps.Length
+                    return this.Action("setup", "edit", row)
+            case "newRule": return this.Action("rules", "new", 0)
+            case "newProgram":
+                this.programIndex := 0
+                this.programStatus := ""
+                return "program"
+            case "editProgram":
+                if row && row <= r.rules.Length {
+                    this.programIndex := row
+                    this.programStatus := ""
+                    return "program"
+                }
+            case "editRule", "editCondition":
+                if row && row <= r.rules.Length {
+                    page := this.Action("rules", "edit", row)
+                    if page = "rule" && action = "editCondition" && IsInteger(target) && target >= 1 && target <= r.draft.Length
+                        return this.Action("rule", "editCondition", Integer(target))
+                    return page
+                }
+            case "newGroup", "editGroup":
+                if action = "newGroup" || (row && row <= a.groups.Length) {
+                    a.ShowTransmit(false)
+                    return this.Action("groups", "select", action = "newGroup" ? 0 : row)
+                }
+            case "newTransmit", "editTransmit":
+                if action = "newTransmit" || (row && row <= a.tx.items.Length) {
+                    a.ShowTransmit(true)
+                    return this.Action("transmit", "select", action = "newTransmit" ? 0 : row)
+                }
+            case "image", "region":
+                library := m.library
+                library.Refresh()
+                if action = "image" && row && row <= library.files.Length {
+                    library.images.Choose(row)
+                    library.PickImage()
+                } else if action = "region" && row && row <= library.areas.Length {
+                    library.regions.Choose(row)
+                    library.PickRegion()
+                }
+                return "library"
+            case "moveStep", "moveRule":
+                list := action = "moveStep" ? s.steps : r.rules
+                if !row || row > list.Length || !IsInteger(target) || target < 1 || target > list.Length || row = target
+                    return "blocks"
+                index := Integer(target)
+                if action = "moveStep" && list[row].stage != list[index].stage {
+                    this.blockStatus := "Hãy thả vào một bước cùng giai đoạn. Dùng Sửa để đổi giai đoạn."
+                } else if action = "moveStep" {
+                    this.blockStatus := s.MoveTo(row, index) ? "Đã lưu thứ tự bước." : m.sampleStatus.Text
+                } else {
+                    this.blockStatus := r.MoveRuleTo(row, index) ? "Đã lưu thứ tự ưu tiên." : r.status.Text
+                }
+        }
+        return "blocks"
+    }
+
+    SaveProgram(lines, target) {
+        instructions := []
+        for line in lines {
+            fields := this.Split(line)
+            if (fields.Length != 7 && fields.Length != 9) || fields[1] != "node" || !IsInteger(fields[2])
+                || (fields[3] != "0" && fields[3] != "1")
+                throw Error("Dữ liệu khối không hợp lệ.")
+            item := {depth: Integer(fields[2]), branch: Integer(fields[3]), kind: fields[4],
+                a: Trim(fields[5]), b: Trim(fields[6]), c: Trim(fields[7])}
+            if fields.Length = 9 && fields[8] != "" {
+                if item.depth || !IsInteger(fields[8]) || !IsInteger(fields[9])
+                    || fields[8] < 0 || fields[9] < 0 || fields[8] > 12000 || fields[9] > 12000
+                    throw Error("Vị trí khối không hợp lệ.")
+                item.x := Integer(fields[8])
+                item.y := Integer(fields[9])
+            }
+            instructions.Push(item)
+        }
+        r := this.rules
+        index := this.programIndex
+        if !index {
+            if target < 1 || target > r.rules.Length
+                throw Error("Chọn luật muốn gắn chuỗi khối.")
+            if r.programs.Has(r.rules[target])
+                throw Error("Luật đã có chuỗi khối. Hãy chọn luật khác hoặc mở chuỗi hiện có để sửa.")
+            if !instructions.Length
+                throw Error("Kéo ít nhất một khối vào workspace trước khi lưu.")
+            index := target
+        }
+        r.programs.Compile(instructions)
+        updated := r.rules.Clone()
+        rule := updated[index].Clone()
+        rule.program := instructions
+        updated[index] := rule
+        r.Save(updated)
+        r.rules := updated
+        this.programIndex := index
+        this.programStatus := "Đã lưu " instructions.Length " khối."
+    }
+
+    BlockRecords() {
+        m := this.macro
+        s := m.setup
+        r := this.rules
+        a := r.actions
+        reply := ""
+        for index, stage in s.stages
+            reply .= this.Record("stage", index, stage)
+        for index, step in s.steps
+            reply .= this.Record("blockStep", index, step.stage, step.label, step.group, step.source,
+                step.source = 1 ? step.file : step.pattern, step.region, step.wait, a.IsEnabled(step.group))
+        for index, group in a.groups
+            reply .= this.Record("blockGroup", index, group.name, group.parent, group.enabled, group.receiveMode, group.receives*)
+        for index, item in a.tx.items
+            reply .= this.Record("blockTransmit", index, item.name, item.owner, a.tx.modes[item.mode],
+                item.source, item.region, item.value, item.stop)
+        for index, rule in r.rules {
+            reply .= this.Record("blockRule", index, rule.name, rule.group, r.modes[rule.mode],
+                r.actionTypes[rule.action], rule.target, rule.after, rule.enabled,
+                r.programs.Has(rule) ? rule.program.Length : 0)
+            for number, condition in rule.conditions
+                reply .= this.Record("blockCondition", index, number, r.types[condition.kind],
+                    condition.region, condition.value, condition.gate, condition.enabled)
+        }
+        m.library.Refresh()
+        for index, file in m.library.files
+            reply .= this.Record("blockImage", index, file, m.library.sampleCounts[index])
+        for index, name in m.library.areas {
+            area := r.regions[name]
+            reply .= this.Record("blockRegion", index, name, area.x, area.y, area.w, area.h)
+        }
+        return reply
+    }
+
+    Table(id, control, columns, selected?) {
+        if !IsSet(selected)
+            selected := control.GetNext()
+        reply := this.Record("table", id, selected, columns*)
+        Loop control.GetCount() {
+            row := A_Index
+            cells := []
+            Loop columns.Length
+                cells.Push(control.GetText(row, A_Index))
+            reply .= this.Record("row", id, "", cells*)
+        }
+        return reply
+    }
+
+    Listbox(id, control, keys := []) {
+        reply := this.Record("table", id, control.Value, "")
+        items := ControlGetItems(control.Hwnd)
+        for index, name in items
+            reply .= this.Record("row", id, index <= keys.Length ? keys[index] : name, name)
+        return reply
+    }
+
+    Record(values*) {
+        line := ""
+        for index, value in values {
+            text := StrReplace(String(value), "\", "\\")
+            text := StrReplace(StrReplace(StrReplace(text, Chr(9), "\t"), Chr(10), "\n"), Chr(13), "\r")
+            line .= (index = 1 ? "" : Chr(9)) text
+        }
+        return line Chr(10)
+    }
+
+    Split(line) {
+        result := []
+        for part in StrSplit(line, Chr(9)) {
+            decoded := ""
+            escape := false
+            Loop Parse part {
+                c := A_LoopField
+                if escape {
+                    decoded .= c = "t" ? Chr(9) : c = "n" ? Chr(10) : c = "r" ? Chr(13) : c
+                    escape := false
+                } else if c = "\" {
+                    escape := true
+                } else {
+                    decoded .= c
+                }
+            }
+            result.Push(decoded)
+        }
+        return result
+    }
+}

@@ -1,0 +1,381 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+
+namespace WolvesvilleStudio;
+
+public partial class MainWindow
+{
+    private const string BlockDragFormat = "WolvesvilleStudio.ConfigBlock";
+    private sealed record BlockOrder(string Action, string Lane, int Row);
+    private sealed record BlockColor(Brush Ink, Brush Fill, Brush Line);
+    private static readonly BlockColor Blue = MakeColor(0x204C89, 0xEEF5FF, 0x91B9EF);
+    private static readonly BlockColor Violet = MakeColor(0x523695, 0xF4EFFF, 0xC2A9EE);
+    private static readonly BlockColor Teal = MakeColor(0x175A50, 0xE9F7F1, 0x8FCFBD);
+    private static readonly BlockColor Amber = MakeColor(0x794913, 0xFFF5E1, 0xE5C38A);
+    private string blockSection = "flow";
+    private BlockOrder? draggedBlock;
+
+    private static BlockColor MakeColor(int ink, int fill, int line)
+    {
+        static Brush Solid(int rgb)
+        {
+            var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+            brush.Freeze();
+            return brush;
+        }
+        return new BlockColor(Solid(ink), Solid(fill), Solid(line));
+    }
+
+    private Task BlockCommand(string command, int row = 0, int target = 0)
+    {
+        if (command is "newProgram" or "editProgram")
+            programCategory = null;
+        return Exchange([["do", "blocks", command, row.ToString(CultureInfo.InvariantCulture)],
+            ["target", target.ToString(CultureInfo.InvariantCulture)]]);
+    }
+
+    private IEnumerable<string[]> Blocks(string kind) => records.Where(record => record[0] == kind);
+
+    private static int Index(string[] record) => int.Parse(record[1], CultureInfo.InvariantCulture);
+
+    private void RenderBlocks()
+    {
+        var workspace = new Grid();
+        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(155) });
+        workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(17) });
+        workspace.ColumnDefinitions.Add(new ColumnDefinition());
+        ContentPane.Children.Add(workspace);
+        var palette = new StackPanel();
+        workspace.Children.Add(palette);
+        palette.Children.Add(new TextBlock
+        {
+            Text = "Danh mục khối", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8)
+        });
+        var blank = BlockButton("Workspace mới", () => BlockCommand("newProgram"));
+        blank.Style = (Style)FindResource("PrimaryButton");
+        blank.Margin = new Thickness(0, 0, 0, 14);
+        palette.Children.Add(blank);
+        var canvas = new StackPanel();
+        Grid.SetColumn(canvas, 2);
+        workspace.Children.Add(canvas);
+        var categories = new[]
+        {
+            ("flow", "Luồng phòng", Blue), ("groups", "Nhóm và tín hiệu", Teal),
+            ("rules", "Luật và điều kiện", Violet), ("library", "Vùng và ảnh", Amber)
+        };
+        var selector = new List<(string Key, BlockColor Color, Button Button)>();
+        foreach (var (key, title, color) in categories)
+        {
+            var button = BlockButton(title, () =>
+            {
+                blockSection = key;
+                Populate();
+                PageScroll.ScrollToTop();
+                return Task.CompletedTask;
+            });
+            button.HorizontalContentAlignment = HorizontalAlignment.Left;
+            button.Margin = new Thickness(0, 0, 0, 7);
+            palette.Children.Add(button);
+            selector.Add((key, color, button));
+        }
+        var dashboard = BlockButton("Đi tới Điều khiển", () => ShowPage("control"));
+        dashboard.Margin = new Thickness(0, 13, 0, 0);
+        palette.Children.Add(dashboard);
+        Populate();
+
+        void Populate()
+        {
+            foreach (var (key, color, button) in selector)
+            {
+                button.Background = key == blockSection ? color.Fill : Brushes.White;
+                button.BorderBrush = key == blockSection ? color.Line : Brush("Border");
+                button.Foreground = color.Ink;
+            }
+            canvas.Children.Clear();
+            switch (blockSection)
+            {
+                case "flow": RenderBlockFlow(canvas); break;
+                case "groups": RenderBlockGroups(canvas); break;
+                case "rules": RenderBlockRules(canvas); break;
+                case "library": RenderBlockLibrary(canvas); break;
+            }
+        }
+    }
+
+    private void RenderBlockFlow(Panel canvas)
+    {
+        BlockToolbar(canvas, "Giữ tay nắm rồi kéo bước trong cùng giai đoạn.", ("+ Bước", () => BlockCommand("newStep")),
+            ("Mở Set up", () => ShowPage("setup")));
+        foreach (var stage in Blocks("stage"))
+        {
+            var steps = Blocks("blockStep").Where(row => row[2] == stage[1]).ToArray();
+            var section = BlockLane(canvas, stage[2], Blue);
+            if (steps.Length == 0)
+                section.Children.Add(EmptyBlocks("Chưa có bước cho giai đoạn này."));
+            for (var position = 0; position < steps.Length; position++)
+            {
+                var row = steps[position];
+                var details = Details(row[9] == "0" ? "Đã tắt theo nhóm" : "", row[8] == "1" ? "Chỉ chờ" : "Bấm",
+                    row[4].Length > 0 ? $"Nhóm {row[4]}" : "", row[7].Length > 0 ? $"Vùng {row[7]}" : "Toàn cửa sổ",
+                    row[5] == "1" ? $"PNG {row[6]}" : $"OCR {row[6]}");
+                var order = steps.Length > 1 ? new BlockOrder("moveStep", stage[1], Index(row)) : null;
+                section.Children.Add(BlockTile(row[3], details, Blue, () => BlockCommand("editStep", Index(row)), order,
+                    position > 0 ? Index(steps[position - 1]) : 0, position + 1 < steps.Length ? Index(steps[position + 1]) : 0));
+            }
+        }
+    }
+
+    private void RenderBlockGroups(Panel canvas)
+    {
+        BlockToolbar(canvas, "Mở chuỗi lệnh ngay trong nhóm. Các luật nhận diện phát tín hiệu cho chuỗi.",
+            ("+ Nhóm", () => BlockCommand("newGroup")), ("+ Transmit", () => BlockCommand("newTransmit")),
+            ("Mở Quản lý nhóm", () => ShowPage("groups")));
+        var groups = Blocks("blockGroup").ToArray();
+        var transmits = Blocks("blockTransmit").ToArray();
+        var rules = Blocks("blockRule").ToLookup(row => row[3], StringComparer.OrdinalIgnoreCase);
+        var names = groups.Select(row => row[2]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<int>();
+        foreach (var row in groups.Where(row => !names.Contains(row[3])))
+            AddGroup(canvas, row);
+        foreach (var row in groups)
+            AddGroup(canvas, row);
+        var independent = transmits.Where(row => !names.Contains(row[3])).ToArray();
+        var section = BlockLane(canvas, "Transmit độc lập", Teal);
+        foreach (var row in independent)
+            section.Children.Add(TransmitTile(row));
+        if (independent.Length == 0)
+            section.Children.Add(EmptyBlocks("Chưa có tín hiệu phát độc lập."));
+
+        void AddGroup(Panel host, string[] group, int depth = 0)
+        {
+            var number = Index(group);
+            if (!visited.Add(number))
+                return;
+            var children = BlockLane(host, $"Nhóm   {group[2]}", Teal);
+            var receive = group.Length > 6
+                ? $"Receive {(group[5] == "2" ? "tất cả" : "bất kỳ")} · {string.Join(", ", group.Skip(6))}"
+                : "Receive mở";
+            children.Children.Add(BlockTile("Cấu hình nhóm", Details(group[4] == "1" ? "Đang bật" : "Đã tắt", receive),
+                Teal, () => BlockCommand("editGroup", number)));
+            foreach (var row in transmits.Where(row => row[3].Equals(group[2], StringComparison.OrdinalIgnoreCase)))
+                children.Children.Add(TransmitTile(row));
+            foreach (var row in rules[group[2]])
+            {
+                var hasProgram = row[9] != "0";
+                children.Children.Add(BlockTile(row[2], Details(row[8] == "1" ? "Đang bật" : "Đã tắt", row[5],
+                    hasProgram ? $"{row[9]} khối" : ""), Violet,
+                    () => BlockCommand(hasProgram ? "editProgram" : "editRule", Index(row)),
+                    verb: hasProgram ? "Ghép khối" : "Xem luật"));
+            }
+            foreach (var child in groups.Where(row => row[3].Equals(group[2], StringComparison.OrdinalIgnoreCase)))
+                AddGroup(depth < 3 ? children : canvas, child, depth + 1);
+        }
+
+        Border TransmitTile(string[] row) => BlockTile($"Transmit   {row[2]}",
+            Details(row[4], $"Vùng {row[6]}", row[5] == "1" ? $"PNG {row[7]}" : $"OCR {row[7]}",
+                row[8].Length > 0 ? $"Dừng khi nhận {row[8]}" : ""), Teal,
+            () => BlockCommand("editTransmit", Index(row)));
+    }
+
+    private void RenderBlockRules(Panel canvas)
+    {
+        BlockToolbar(canvas, "Kéo luật để đổi ưu tiên. Luật phụ thuộc vẫn phải nằm sau luật trước.",
+            ("+ Luật", () => BlockCommand("newRule")), ("Mở Điều kiện", () => ShowPage("rules")));
+        var rules = Blocks("blockRule").ToArray();
+        var conditions = Blocks("blockCondition").ToLookup(row => row[1]);
+        if (rules.Length == 0)
+            canvas.Children.Add(EmptyBlocks("Chưa có luật."));
+        for (var position = 0; position < rules.Length; position++)
+        {
+            var row = rules[position];
+            var id = Index(row);
+            var lane = BlockLane(canvas, "", Violet);
+            var details = Details(row[8] == "1" ? "" : "Đã tắt", $"Nhóm {row[3]}", row[4], row[5],
+                row[6].Length > 0 ? $"Đích {row[6]}" : "", row[7].Length > 0 ? $"Sau {row[7]}" : "");
+            lane.Children.Add(BlockTile(row[2], Details(details, row[9] != "0" ? $"{row[9]} khối" : ""), Violet, () => BlockCommand("editRule", id),
+                rules.Length > 1 ? new BlockOrder("moveRule", "rules", id) : null,
+                position > 0 ? Index(rules[position - 1]) : 0, position + 1 < rules.Length ? Index(rules[position + 1]) : 0));
+            var program = BlockButton("Ghép khối", () => BlockCommand("editProgram", id));
+            AutomationProperties.SetName(program, $"Ghép khối {row[2]}");
+            program.HorizontalAlignment = HorizontalAlignment.Left;
+            program.Margin = new Thickness(20, 0, 0, 7);
+            lane.Children.Add(program);
+            var nested = new StackPanel { Margin = new Thickness(20, 0, 0, 0) };
+            lane.Children.Add(nested);
+            foreach (var condition in conditions[row[1]])
+            {
+                var number = int.Parse(condition[2], CultureInfo.InvariantCulture);
+                nested.Children.Add(BlockTile(condition[3], Details(condition[7] == "1" ? "" : "Đã tắt",
+                    condition[4], condition[5], condition[6].Length > 0 ? $"Khi nhận {condition[6]}" : ""),
+                    Violet, () => BlockCommand("editCondition", id, number)));
+            }
+        }
+    }
+
+    private void RenderBlockLibrary(Panel canvas)
+    {
+        BlockToolbar(canvas, "Mở một khối để chọn đúng mục trong thư viện.", ("Mở Vùng và ảnh", () => ShowPage("library")));
+        var images = BlockLane(canvas, "Ảnh mẫu", Amber);
+        foreach (var row in Blocks("blockImage"))
+            images.Children.Add(BlockTile(row[2], row[3] == "0" ? "Chưa chụp" : $"{row[3]} mẫu PNG", Amber,
+                () => BlockCommand("image", Index(row)), verb: "Mở"));
+        if (images.Children.Count == 1)
+            images.Children.Add(EmptyBlocks("Chưa có ảnh mẫu."));
+        var regions = BlockLane(canvas, "Vùng nhận diện", Amber);
+        foreach (var row in Blocks("blockRegion"))
+            regions.Children.Add(BlockTile(row[2], $"({row[3]}, {row[4]}) · {row[5]} × {row[6]}", Amber,
+                () => BlockCommand("region", Index(row)), verb: "Mở"));
+        if (regions.Children.Count == 1)
+            regions.Children.Add(EmptyBlocks("Chưa có vùng nhận diện."));
+    }
+
+    private StackPanel BlockLane(Panel host, string title, BlockColor color)
+    {
+        var body = new StackPanel();
+        var frame = new Border
+        {
+            Child = body, BorderBrush = color.Line, BorderThickness = new Thickness(2, 0, 0, 0),
+            Background = Brush("Card"), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 9, 12, 5),
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        host.Children.Add(frame);
+        if (title.Length > 0)
+            body.Children.Add(new TextBlock
+            {
+                Text = title, FontSize = 15, Foreground = color.Ink, FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 7)
+            });
+        return body;
+    }
+
+    private Border BlockTile(string title, string details, BlockColor color, Func<Task> edit,
+        BlockOrder? order = null, int up = 0, int down = 0, string verb = "Sửa")
+    {
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        body.ColumnDefinitions.Add(new ColumnDefinition());
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var card = new Border
+        {
+            Background = color.Fill, BorderBrush = color.Line, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7), Padding = new Thickness(8, 5, 7, 5), Child = body
+        };
+        var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 5) };
+        stack.Children.Add(card);
+        stack.Children.Add(new Path
+        {
+            Data = Geometry.Parse("M 0,0 L 20,0 16,5 4,5 Z"), Fill = color.Fill, Stroke = color.Line,
+            StrokeThickness = 1, Margin = new Thickness(20, -1, 0, 0), HorizontalAlignment = HorizontalAlignment.Left,
+            IsHitTestVisible = false
+        });
+        var texts = new StackPanel { Margin = new Thickness(0, 1, 8, 1), VerticalAlignment = VerticalAlignment.Center };
+        texts.Children.Add(new TextBlock { Text = title, Foreground = color.Ink, FontWeight = FontWeights.SemiBold, FontSize = 14 });
+        if (details.Length > 0)
+            texts.Children.Add(new TextBlock { Text = details, Foreground = Brush("Muted"), Margin = new Thickness(0, 2, 0, 0) });
+        Grid.SetColumn(texts, 1);
+        body.Children.Add(texts);
+        var button = BlockButton(verb, edit);
+        AutomationProperties.SetName(button, $"{verb} {title}");
+        button.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(button, 2);
+        body.Children.Add(button);
+        if (order is not null)
+            WireBlockOrder(card, body, order, color, up, down);
+        return new Border { Child = stack };
+    }
+
+    private void WireBlockOrder(Border card, Grid body, BlockOrder order, BlockColor color, int up, int down)
+    {
+        var handle = new TextBlock
+        {
+            Text = "⠿", FontSize = 19, Padding = new Thickness(2, 2, 7, 2), Foreground = color.Ink,
+            Background = Brushes.Transparent, Cursor = Cursors.SizeNS, VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "Giữ và kéo để đổi thứ tự"
+        };
+        body.Children.Add(handle);
+        Point? start = null;
+        handle.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            start = e.GetPosition(this);
+            handle.CaptureMouse();
+        };
+        handle.PreviewMouseLeftButtonUp += (_, _) => handle.ReleaseMouseCapture();
+        handle.LostMouseCapture += (_, _) => start = null;
+        handle.MouseMove += (_, e) =>
+        {
+            if (start is not Point origin || e.LeftButton != MouseButtonState.Pressed
+                || Math.Abs(e.GetPosition(this).Y - origin.Y) < SystemParameters.MinimumVerticalDragDistance)
+                return;
+            handle.ReleaseMouseCapture();
+            draggedBlock = order;
+            try { DragDrop.DoDragDrop(handle, new DataObject(BlockDragFormat, order.Lane), DragDropEffects.Move); }
+            finally { draggedBlock = null; }
+        };
+        card.AllowDrop = true;
+        card.DragOver += (_, e) =>
+        {
+            var valid = CanDrop(e);
+            e.Effects = valid ? DragDropEffects.Move : DragDropEffects.None;
+            card.BorderBrush = valid ? color.Ink : color.Line;
+            e.Handled = true;
+        };
+        card.DragLeave += (_, _) => card.BorderBrush = color.Line;
+        card.Drop += async (_, e) =>
+        {
+            card.BorderBrush = color.Line;
+            e.Handled = true;
+            if (!CanDrop(e))
+                return;
+            e.Effects = DragDropEffects.Move;
+            await BlockCommand(order.Action, draggedBlock!.Row, order.Row);
+        };
+        var menu = new ContextMenu();
+        if (up > 0)
+            AddMove("Chuyển lên", up);
+        if (down > 0)
+            AddMove("Chuyển xuống", down);
+        card.ContextMenu = menu;
+
+        bool CanDrop(DragEventArgs e) => draggedBlock is { } source && source != order
+            && source.Action == order.Action && source.Lane == order.Lane && e.Data.GetDataPresent(BlockDragFormat, false);
+
+        void AddMove(string label, int target)
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += async (_, _) => await BlockCommand(order.Action, order.Row, target);
+            menu.Items.Add(item);
+        }
+    }
+
+    private void BlockToolbar(Panel canvas, string help, params (string Label, Func<Task> Action)[] items)
+    {
+        var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 5) };
+        foreach (var (label, action) in items)
+        {
+            var button = BlockButton(label, action);
+            button.Margin = new Thickness(0, 0, 7, 4);
+            bar.Children.Add(button);
+        }
+        canvas.Children.Add(bar);
+        canvas.Children.Add(new TextBlock { Text = help, Foreground = Brush("Muted"), Margin = new Thickness(0, 0, 0, 11) });
+    }
+
+    private Button BlockButton(string title, Func<Task> action)
+    {
+        var button = new Button { Content = title, Padding = new Thickness(9, 4, 9, 4), MinHeight = 30 };
+        button.Click += async (_, _) => await action();
+        return button;
+    }
+
+    private TextBlock EmptyBlocks(string text) => new()
+    {
+        Text = text, Foreground = Brush("Muted"), Margin = new Thickness(0, 2, 0, 7)
+    };
+
+    private static string Details(params string[] items) => string.Join("  ·  ", items.Where(item => item.Length > 0));
+}
