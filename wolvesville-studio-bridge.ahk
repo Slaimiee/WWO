@@ -1,64 +1,4 @@
-﻿class WolvesvilleStudioBridge {
-    __New(manager, pipeName, pid) {
-        if !RegExMatch(pipeName, "^WolvesvilleStudio-[0-9a-f]{32}$") || pid < 1
-            throw Error("Phiên kết nối Studio không hợp lệ.")
-        this.manager := manager
-        this.macro := manager.macro
-        this.rules := this.macro.rules
-        this.pid := pid
-        this.connected := false
-        this.buffer := Buffer(1048576)
-        ; Duplex, message mode, nonblocking reads, first instance, local clients only.
-        this.pipe := DllCall("CreateNamedPipeW", "WStr", "\\.\pipe\" pipeName,
-            "UInt", 0x00080003, "UInt", 0xF, "UInt", 1, "UInt", this.buffer.Size,
-            "UInt", this.buffer.Size, "UInt", 0, "Ptr", 0, "Ptr")
-        if this.pipe = -1
-            throw OSError()
-        this.poll := ObjBindMethod(this, "Read")
-        this.deadline := A_TickCount + 12000
-        SetTimer(this.poll, 30)
-    }
-
-    Read() {
-        if !this.connected {
-            DllCall("ConnectNamedPipe", "Ptr", this.pipe, "Ptr", 0)
-            code := A_LastError
-            client := 0
-            if DllCall("GetNamedPipeClientProcessId", "Ptr", this.pipe, "UInt*", &client, "Int") {
-                if client != this.pid {
-                    DllCall("DisconnectNamedPipe", "Ptr", this.pipe)
-                    return
-                }
-                this.connected := true
-            } else if code = 233 {
-                DllCall("DisconnectNamedPipe", "Ptr", this.pipe)
-            }
-            if !this.connected {
-                if A_TickCount >= this.deadline
-                    ExitApp()
-                return
-            }
-        }
-        bytes := 0
-        if !DllCall("ReadFile", "Ptr", this.pipe, "Ptr", this.buffer, "UInt", this.buffer.Size, "UInt*", &bytes, "Ptr", 0, "Int") {
-            if A_LastError = 109 || A_LastError = 233
-                ExitApp()
-            return
-        }
-        Critical()
-        try reply := this.Request(StrGet(this.buffer, bytes, "UTF-8"))
-        catch as err
-            reply := this.Record("error", err.Message)
-        size := StrPut(reply, "UTF-8")
-        if size > this.buffer.Size {
-            reply := this.Record("error", "Cấu hình lớn hơn giới hạn một lượt hiển thị.")
-            size := StrPut(reply, "UTF-8")
-        }
-        StrPut(reply, this.buffer, "UTF-8")
-        written := 0
-        DllCall("WriteFile", "Ptr", this.pipe, "Ptr", this.buffer, "UInt", size - 1, "UInt*", &written, "Ptr", 0)
-    }
-
+﻿class WolvesvilleStudioBridge extends StudioBridgeTransport {
     Request(request) {
         lines := StrSplit(request, Chr(10))
         command := this.Split(lines.RemoveAt(1))
@@ -67,8 +7,14 @@
         if command[1] = "quit"
             ExitApp()
         page := command[2]
-        if this.macro.IsBusy() && page != "control"
-            return this.View("control")
+        if this.macro.IsBusy() && page != "control" {
+            readOnly := (command[1] = "view" && page = "blocks")
+                || (command[1] = "do" && command.Length = 4
+                    && ((page = "blocks" && command[3] = "editProgram")
+                    || (page = "program" && (command[3] = "back" || command[3] = "inspect"))))
+            if !readOnly
+                return this.View(page = "program" ? "program" : "blocks")
+        }
         if command[1] = "view" {
             if page = "library"
                 this.macro.library.Refresh()
@@ -165,7 +111,7 @@
                 return Map("name", ["text", a.name, "Tên nhóm", "Ví dụ Vote"],
                     "parent", ["choice", a.parent, "Nhóm cha", parents],
                     "enabled", ["check", a.enabled, "Bật nhóm"],
-                    "mode", ["choice", a.receiveMode, "Cách kết hợp Receive", ["Bất kỳ tín hiệu", "Tất cả tín hiệu"]],
+                    "mode", ["choice", a.receiveMode, "Cách kết hợp Receive", a.receiveChoices],
                     "receive", ["checks", a.receive, "Tín hiệu cần nhận"],
                     "interval", ["text", a.interval, "Quét Transmit (ms)", "450"],
                     "tolerance", ["text", a.tolerance, "Sai lệch màu (0–80)", "8"])
@@ -175,11 +121,12 @@
                     owners.Push(name)
                 return Map("name", ["text", t.name, "Tên Transmit", "Ví dụ Đang bỏ phiếu"],
                     "owner", ["choice", t.owner, "Nhóm phát", owners],
-                    "source", ["choice", t.source, "Cách nhận diện", ["Ảnh PNG", "OCR"]],
+                    "source", ["choice", t.source, "Cách nhận diện", t.sources],
                     "region", ["editable", t.region, "Vùng nhận diện", regions],
-                    "value", ["editable", t.value, "Ảnh PNG hoặc biểu thức OCR", m.ResourceFiles(true)],
+                    "value", ["editable", t.value, "PNG, OCR, mẫu FindText hoặc 12,8,#FFAA00,10", m.ResourceFiles(true)],
                     "mode", ["choice", t.mode, "Chế độ", t.modes],
-                    "stop", ["editable", t.stop, "Tín hiệu dừng cho Until", r.SignalNames()])
+                    "stop", ["editable", t.stop, "Tín hiệu dừng cho Until", r.SignalNames()],
+                    "payload", ["text", t.payload, "Expression cho payload", '{"type":"MatchField","field":"capture"}'])
             case "rule":
                 return Map("name", ["text", r.ruleName, "Tên luật", "Ví dụ Vote theo chat"],
                     "group", ["choice", r.group, "Nhóm", a.Names()],
@@ -350,11 +297,12 @@
             case "program":
                 if this.programIndex {
                     rule := r.rules[this.programIndex]
-                    data := this.Record("program", rule.name, r.actionTypes[rule.action], rule.group)
+                    r.programs.EnsureIds(rule)
+                    data := this.Record("program", rule.name, r.actionTypes[rule.action], rule.group, rule.id)
                     if r.programs.Has(rule)
                         for item in rule.program
                             data .= this.Record("instruction", item.depth, item.branch, item.kind, item.a, item.b, item.c,
-                                item.HasOwnProp("x") ? item.x : "", item.HasOwnProp("y") ? item.y : "")
+                                item.HasOwnProp("x") ? item.x : "", item.HasOwnProp("y") ? item.y : "", item.id)
                 } else {
                     data := this.Record("program", "", "")
                     for index, rule in r.rules
@@ -453,24 +401,37 @@
         return "blocks"
     }
 
-    SaveProgram(lines, target) {
+    ParseProgram(rows) {
         instructions := []
-        for line in lines {
-            fields := this.Split(line)
-            if (fields.Length != 7 && fields.Length != 9) || fields[1] != "node" || !IsInteger(fields[2])
+        seen := Map()
+        for fields in rows {
+            if (fields.Length != 7 && fields.Length != 9 && fields.Length != 10) || fields[1] != "node" || !IsInteger(fields[2])
                 || (fields[3] != "0" && fields[3] != "1")
                 throw Error("Dữ liệu khối không hợp lệ.")
             item := {depth: Integer(fields[2]), branch: Integer(fields[3]), kind: fields[4],
                 a: Trim(fields[5]), b: Trim(fields[6]), c: Trim(fields[7])}
-            if fields.Length = 9 && fields[8] != "" {
+            if fields.Length >= 9 && fields[8] != "" {
                 if item.depth || !IsInteger(fields[8]) || !IsInteger(fields[9])
                     || fields[8] < 0 || fields[9] < 0 || fields[8] > 12000 || fields[9] > 12000
                     throw Error("Vị trí khối không hợp lệ.")
                 item.x := Integer(fields[8])
                 item.y := Integer(fields[9])
             }
+            item.id := fields.Length = 10 ? fields[10] : WolvesvillePrograms.NewId("block")
+            if !RegExMatch(item.id, "^block-[0-9a-f]{32}$") || seen.Has(item.id)
+                throw Error("ID khối không hợp lệ hoặc đã lặp.")
+            seen[item.id] := true
             instructions.Push(item)
         }
+        this.rules.programs.Compile(instructions)
+        return instructions
+    }
+
+    SaveProgram(lines, target) {
+        rows := []
+        for line in lines
+            rows.Push(this.Split(line))
+        instructions := this.ParseProgram(rows)
         r := this.rules
         index := this.programIndex
         if !index {
@@ -482,7 +443,6 @@
                 throw Error("Kéo ít nhất một khối vào workspace trước khi lưu.")
             index := target
         }
-        r.programs.Compile(instructions)
         updated := r.rules.Clone()
         rule := updated[index].Clone()
         rule.program := instructions

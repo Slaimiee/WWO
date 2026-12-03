@@ -18,6 +18,8 @@
     }
 
     Load() {
+        if this.macro.manager.studio && EnvGet("WOLVESVILLE_STUDIO_JSON") = "1"
+            return
         count := IniRead(this.path, "Steps", "Count", "")
         if count = ""
             return
@@ -37,6 +39,10 @@
     }
 
     Save(steps) {
+        if this.macro.manager.studio {
+            this.steps := this.macro.steps := steps
+            return
+        }
         temp := this.path ".tmp"
         try {
             FileOpen(temp, "w", "UTF-16").Close()

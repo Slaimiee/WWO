@@ -58,4 +58,103 @@
                 return programs.Compare(left, node.value, right)
         }
     }
+
+    ValidatePayload(node, depth := 0) {
+        if !(node is Map) || depth > 12
+            throw Error("Payload cần cây Expression JSON hợp lệ.")
+        kind := node["type"]
+        switch kind {
+            case "Literal":
+                if !node.Has("value") || node.Count != 2
+                    throw Error("Literal cần trường value.")
+                this.ValidateLiteral(node["value"], depth + 1)
+            case "MatchField":
+                if node.Count != 2 || !RegExMatch(node["field"], "^(text|capture|position|color|seats)$")
+                    throw Error("Trường MatchField không hợp lệ.")
+            case "SignalPayload", "SignalActive":
+                if node.Count != 2 || Type(node["signalId"]) != "String" || node["signalId"] = ""
+                    throw Error("Expression cần tên tín hiệu.")
+            case "Variable":
+                if node.Count != 2 || !RegExMatch(node["variableId"], "^[A-Za-z_][A-Za-z0-9_]{0,31}$")
+                    throw Error("Tên biến trong Expression không hợp lệ.")
+            case "Compare":
+                if node.Count != 4 || !RegExMatch(node["operator"], "^(eq|ne|lt|le|gt|ge)$")
+                    throw Error("Toán tử Compare không hợp lệ.")
+                this.ValidatePayload(node["left"], depth + 1)
+                this.ValidatePayload(node["right"], depth + 1)
+            case "Logic":
+                if node.Count != 3 || !RegExMatch(node["operator"], "^(and|or|xor)$") || !(node["args"] is Array)
+                    || node["args"].Length < 2 || node["args"].Length > 16
+                    throw Error("Logic cần toán tử và 2–16 biểu thức.")
+                for child in node["args"]
+                    this.ValidatePayload(child, depth + 1)
+            case "Not":
+                if node.Count != 2
+                    throw Error("Not cần một toán hạng.")
+                this.ValidatePayload(node["operand"], depth + 1)
+            case "Phase", "SecondsRemaining":
+                if node.Count != 1
+                    throw Error("Expression pha không nhận tham số.")
+            default: throw Error("Loại Expression payload chưa hỗ trợ: " kind)
+        }
+    }
+
+    ValidateLiteral(value, depth) {
+        if depth > 12
+            throw Error("Literal lồng quá sâu.")
+        if value is Array {
+            if value.Length > 100
+                throw Error("Mảng Literal quá dài.")
+            for item in value
+                this.ValidateLiteral(item, depth + 1)
+        } else if IsObject(value) && value != WolvesvilleJson.True && value != WolvesvilleJson.False && value != WolvesvilleJson.Null
+            throw Error("Literal chỉ nhận null, boolean, số, chuỗi hoặc mảng.")
+    }
+
+    PayloadValue(node, matched, actions) {
+        switch node["type"] {
+            case "Literal": return node["value"]
+            case "SignalActive": return WolvesvilleJson.Bool(actions.live.Has(node["signalId"]))
+            case "SignalPayload":
+                item := actions.live.Get(node["signalId"], 0)
+                return item && item.HasOwnProp("payload") ? item.payload : WolvesvilleJson.Null
+            case "Variable": return actions.rules.programs.variables.Get(node["variableId"], WolvesvilleJson.Null)
+            case "Not":
+                return WolvesvilleJson.Bool(!this.PayloadTruth(this.PayloadValue(node["operand"], matched, actions)))
+            case "Logic":
+                count := 0
+                for child in node["args"] {
+                    truth := this.PayloadTruth(this.PayloadValue(child, matched, actions))
+                    if node["operator"] = "or" && truth
+                        return WolvesvilleJson.True
+                    if node["operator"] = "and" && !truth
+                        return WolvesvilleJson.False
+                    count += truth
+                }
+                return WolvesvilleJson.Bool(node["operator"] = "and" || (node["operator"] = "xor" && count = 1))
+            case "Compare":
+                left := this.PayloadValue(node["left"], matched, actions)
+                right := this.PayloadValue(node["right"], matched, actions)
+                op := node["operator"]
+                if IsObject(left) || IsObject(right)
+                    return WolvesvilleJson.Bool(op = "eq" ? left == right : op = "ne" && left != right)
+                return WolvesvilleJson.Bool(actions.rules.programs.Compare(left,
+                    Map("eq", "=", "ne", "!=", "lt", "<", "le", "<=", "gt", ">", "ge", ">=")[op], right))
+            case "Phase":
+                return actions.clock.phase ? StrLower(actions.clock.phase) : WolvesvilleJson.Null
+            case "SecondsRemaining":
+                return actions.clock.time >= 0 ? actions.clock.time : WolvesvilleJson.Null
+            case "MatchField":
+                switch node["field"] {
+                    case "text", "capture": return matched.type = "Text" ? matched.text : WolvesvilleJson.Null
+                    case "position": return matched.type = "Position" ? matched : WolvesvilleJson.Null
+                    case "color": return matched.HasOwnProp("color") ? matched.color : WolvesvilleJson.Null
+                    default: return WolvesvilleJson.Null
+                }
+        }
+    }
+
+    PayloadTruth(value) {
+        return IsObject(value) ? value == WolvesvilleJson.True : !!value
+    }
 }

@@ -1,0 +1,101 @@
+# Bước 1 · Kịch bản JSON và Named Pipe v1
+
+## Trạng thái triển khai
+
+Studio đang chạy qua `PipeServerManager` và `StudioBridgeTransport` với JSON Lines, heartbeat hai chiều và Windows Job Object. Tệp `Wolvesville.Studio.json` dùng [schema lưu trữ đang triển khai](studio-storage.schema.json), lưu program thành cây stack, block, nhánh và toán hạng. Studio đọc được snapshot `studio-compat-1` cũ và ghi định dạng `studio-compat-2` khi lưu. `SYNC_CONFIG` chuyển cây này qua pipe để AHK kiểm tra và biên dịch vào RAM. `READ_CONFIG` xuất dạng nội bộ của engine để tiếp tục hỗ trợ trình chỉnh sửa hiện có. `STUDIO_REQUEST` mang các hàng của giao diện dưới dạng mảng JSON. Schema kịch bản v1 bên dưới vẫn là đích cho mô hình tham chiếu chung giữa Studio và runtime.
+
+Lần mở đầu tiên nhập hai INI cũ. Những lần mở sau đọc JSON từ phía WPF. AHK chạy qua Studio không ghi hai INI đó. `StudioSettings.ini` lưu kích thước và trạng thái phóng to cửa sổ. Khi đang chạy hoặc tạm ngưng, mở một workspace đã gắn với luật và dùng **Lưu bản nháp**. Studio xác thực block qua pipe, ghi revision vào đĩa, rồi đồng bộ sau khi dừng. Các màn hình chỉnh sửa khác vẫn dùng trạng thái idle. ID luật và block đã lưu giữ nguyên khi đổi thứ tự. ID của một stack hiện theo ID khối đứng đầu.
+
+Trong Transmit và Điều kiện, Điểm ảnh RGB dùng cú pháp `12,8,#FFAA00,10`. x và y tính từ vùng nhận diện, 10 là dung sai tùy chọn. OCR có thể trả phần khớp của nhóm đặt tên `payload`. Trường **Expression cho payload** nhận cây JSON như `{"type":"MatchField","field":"capture"}` hoặc `{"type":"Literal","value":"Đã tìm thấy"}`. Khi bỏ trống, Transmit gửi văn bản OCR hoặc tọa độ khớp tương đối với client. FindText cần `Lib/FindText.ahk` với API `FindText.Find` và `FindText.BindWindow`. Nếu có thêm `GetBitsFromScreen`, điểm ảnh bị che có thể đọc từ vùng đã bind. PNG và thao tác game vẫn dùng cửa sổ ở phía trước. Capture nền phụ thuộc cửa sổ và cần kiểm chứng trên máy chạy. [API của bản port FindText v2](https://github.com/liuyi91/ahkv2lib-/blob/main/FindText_V2.ahk)
+
+## Quyền sở hữu dữ liệu và thời điểm áp dụng
+
+| Thành phần | Trách nhiệm |
+| --- | --- |
+| **WPF Studio** | Sở hữu bản nháp, kiểm tra và lưu kịch bản JSON. Giữ riêng bản đã lưu và revision đã được AHK xác nhận. |
+| **AHK runtime** | Nhận một snapshot JSON hoàn chỉnh qua pipe, kiểm tra, biên dịch và dùng bản bất biến trong RAM. Chỉ đọc PNG trong Resources khi cần nạp mẫu, đồng thời giữ bitmap của phiên trong RAM. |
+| **`StudioSettings.ini`** | Kích thước cửa sổ, bố cục giao diện và đường dẫn AHK. HWND là dữ liệu phiên, cần khóa lại sau khi khởi động. |
+| **`Wolvesville.scenario.json`** | Vùng, tài nguyên, bước ngoài trận, nhóm, Receive, Transmit, luật, biến, cây khối và tọa độ workspace. |
+
+Studio có thể lưu bản nháp khi runtime đang chạy. `SYNC_CONFIG` chỉ được áp dụng ở trạng thái `idle`, gồm cả thời điểm ngay sau khi dừng. Khi `running` hoặc `paused`, AHK trả `BUSY`. Studio giữ revision mới để đồng bộ sau khi dừng. Nhờ vậy việc sửa khối giữa trận không làm thay đổi hành vi phiên hiện tại. Khi highlight, Studio đối chiếu revision đang hiển thị với revision của phiên chạy.
+
+Studio nên có một bộ ghi tuần tự. Ghi file tạm cùng thư mục, đóng file rồi thay thế file đích. Nếu có nhiều Studio cùng mở một kịch bản, khóa ghi theo đường dẫn chuẩn hóa và kiểm tra revision trên đĩa trước khi thay file. Các thao tác xóa hoặc thay thế PNG đang tham chiếu cũng chờ phiên dừng. Khi triển khai chuyển đổi dữ liệu, nhập hai file INI cũ một lần, đối chiếu báo cáo và giữ nguyên file nguồn để có thể phục hồi. Bước 1 chỉ tạo đặc tả và dữ liệu minh họa.
+
+## Hợp đồng kịch bản
+
+Schema dùng Draft 2020-12. `schemaVersion` là phiên bản cấu trúc và `revision` là phiên bản chỉnh sửa của một `scenarioId`. ID dùng chữ ASCII thường, số, dấu gạch dưới hoặc gạch ngang, bắt đầu bằng chữ. Giữ ID khi đổi tên, đổi vị trí hoặc chỉnh nhãn. ID của tín hiệu gốc là ID của Transmit, luật `Publish` hoặc phần tử `blockSignals`. Tất cả ID khai báo phải duy nhất trong kịch bản, kể cả block con, condition và stack. Các trường tham chiếu chỉ được trỏ tới đối tượng đúng loại. [Đặc tả JSON Schema Draft 2020-12](https://json-schema.org/draft/2020-12)
+
+| Trường | Cách dùng |
+| --- | --- |
+| `regions`, `playerSlots` | Hình chữ nhật theo pixel vùng client, kích thước cửa sổ khi đo, danh sách ánh xạ số ghế tới vùng bấm và vùng icon/phiếu, nếu đã vẽ. |
+| `resources`, `recognizers` | Một resource có 0 hoặc nhiều PNG theo thứ tự thử. Bộ nhận diện tham chiếu resource qua ID. Đường dẫn tương đối từ `Resources`; mẫu trống vẫn lưu được dưới dạng bản nháp. |
+| `scan`, `setup` | Tần số, dung sai mặc định, vùng pha/đồng hồ và các bước vào phòng, bắt đầu, sau trận, xác nhận về phòng, phát hiện màn hình chính. Giữ thứ tự các bước theo mảng. |
+| `groups`, `transmits`, `blockSignals` | Cây nhóm, cấu hình Receive, tín hiệu do nhận diện hoặc khối phát. |
+| `rules` | Luật theo thứ tự ưu tiên trong từng loại. `daySkill` được xét trước luật thường. Giữ AND/OR/XOR, luật chạy trước, loại trừ ô trước, giới hạn đầu trận và hành động cấu hình sẵn. |
+| `variables`, `programs`, `blockWorkspace` | Khai báo biến, các cụm khối thực thi, vị trí cụm và bố cục sơ đồ. `blocks`, `body`, `then` và `else` lưu trực tiếp dưới dạng cây. Workspace dùng ID để highlight. |
+
+Kịch bản minh họa dùng `setup: []` để chạy chế độ quan sát và ghi trạng thái. Với setup trống, CMD_START chỉ chấp nhận các luật không gửi thao tác vào cửa sổ. Kịch bản điều khiển phòng cần đúng một bước Start và ít nhất một bước After đang hoạt động.
+
+Biểu thức dùng AST đệ quy. Ví dụ `{"type":"Not","operand":{"type":"SignalActive","signalId":"wolf_seen"}}`. Các nút đọc giá trị biến, trạng thái Transmit, payload, timer và kết quả nhận diện có kiểu rõ ràng. `Phase` trả `night`, `discussion`, `voting` hoặc null. `SecondsRemaining` trả số giây hoặc null. Điều kiện `Phase.seconds` là biểu thức boolean tùy chọn được xét sau khi tên pha khớp. Dùng `Compare(gt, SecondsRemaining, Literal(5))` để kiểm tra còn hơn 5 giây. Phép so sánh thứ tự với null trả false. `SignalPayload` trả payload đang có hoặc null. `MatchField` chỉ hợp lệ trong ngữ cảnh kết quả nhận diện. Trường không có dữ liệu trả null. Dùng Position cho tọa độ và Text cho văn bản trực tiếp từ OCR. Kết quả Expression được bọc trong Value.
+
+### Recognition
+
+| Loại | Đầu vào và kết quả |
+| --- | --- |
+| `Image` | PNG và dung sai, quét vùng chỉ định hoặc các ô đã khai báo. Một ảnh khớp là đủ trong từng vùng. Ảnh được xét theo thứ tự variants và kết quả giữ kích thước mẫu đã khớp. |
+| `Pattern` | Mẫu FindText v2, dung sai nền/tiền cảnh, trả vị trí khớp từ ảnh chụp vùng đã khóa. |
+| `PixelColor` | Một điểm tương đối với góc vùng, màu RGB `#RRGGBB` và ngưỡng độ lệch tối đa trên từng kênh. Điểm khớp có hình chữ nhật 1 × 1. |
+| `Ocr` | Vùng, biểu thức AHK PCRE và nhóm trích xuất tùy chọn. Trả văn bản khớp hoặc giá trị nhóm khi khai báo nhóm trích xuất. |
+
+`Position` trên pipe dùng tọa độ pixel **tương đối vùng client**, cùng quy chiếu với `regions.rect`. AHK chuyển đổi sang tọa độ thao tác ở thời điểm thực thi. Từ chối kết quả nếu vùng nằm ngoài kích thước client, điểm nằm ngoài vùng hoặc capture trả khung hình lỗi. Việc tích hợp FindText v2, gọi BindWindow và kiểm chứng capture lúc bị che hoặc ngoài màn hình thuộc Bước 3. HWND khóa được truyền trong phiên, cách capture nền còn phụ thuộc backend Windows và cửa sổ đích. Khung hình chỉ xử lý trong RAM. Chỉ ảnh do người dùng chủ động lưu mới ghi ra Resources.
+
+### Transmit và Receive
+
+- **AlwaysTransmit** bật khi điều kiện khớp và tắt khi hết khớp. Cập nhật payload nếu vị trí hoặc văn bản thay đổi.
+- **TransmitUntil** chốt lần khớp đầu trong vòng và giữ payload. Tín hiệu ngắt đang bật được ưu tiên, kể cả khi trùng nhịp kích hoạt. Sau khi ngắt thì giữ tắt đến vòng mới.
+- **TransmitOnce** giữ tương thích chế độ một xung, phát trên lần khớp đầu trong vòng với `pulseMs`. Khi kết thúc vòng, dừng phiên hoặc mất nhóm chủ quản, dọn tín hiệu đang phát. Vòng mới reset trạng thái chốt.
+- **Always Active**, **None** và **Signals** là ba lựa chọn loại trừ nhau. Always Active mở cổng Receive. None đóng cổng. Signals yêu cầu ít nhất một ID và xét AND/OR. Nhóm vẫn phải bật và mọi nhóm cha phải đang hoạt động. Một Transmit độc lập dùng `ownerGroupId: null`.
+- **Payload** có dạng null, Position, Text hoặc Value. Value nhận kiểu JSON đã khai báo trong schema. Nhiều ô khớp có thể được biểu diễn bằng `MatchField.seats`, một mảng số đã sắp theo thứ tự ô. Khi tín hiệu tắt, phát payload null. Luật `Publish` giữ dữ liệu mục tiêu đã nhận diện. Khối `Emit` phát một xung runtime và có thể lấy payload từ Expressions.
+
+Trong một tick, nhận diện một lần cho mỗi cặp bộ nhận diện/vùng rồi dùng chung kết quả. Đánh giá ảnh chụp và tín hiệu theo thứ tự phụ thuộc đã biên dịch. Hoạt động thực tế của các khối có thể kéo dài qua nhiều tick. Receive có thể đọc luật Publish hoặc tín hiệu khối đã phát. Kiểm tra chu trình **phụ thuộc tức thời** giữa Receive, nhóm chủ quản, điều kiện nhận diện và tín hiệu. Khối phát được coi là sự kiện ở tick sau khi chạy, với xung có thời hạn. Mặc định một phiên chỉ được thực thi hành động game trên HWND đã khóa và cần kiểm tra lại đích, pha và hạn ngay trước thao tác.
+
+## Named Pipe JSON Lines v1
+
+WPF tạo `NamedPipeServerStream` duplex byte mode trước, AutoHotkey làm client. Một kết nối engine cho một Studio. Tên pipe ngẫu nhiên và chỉ cấp truy cập tài khoản Windows hiện tại. WPF kiểm tra PID của pipe client theo tiến trình đã khởi chạy. AHK kiểm tra PID pipe server theo PID Studio được truyền lúc khởi động. ID phiên là 32 ký tự hex tạo mới cho mỗi kết nối. Dùng một bộ ghi tuần tự ở mỗi đầu để hai gói không xen byte. Đọc theo buffer tới LF, vì một lần đọc có thể chứa nhiều gói hoặc chỉ một phần gói. [Định dạng JSON Lines](https://jsonlines.org/)
+
+- UTF-8 không BOM. Mỗi dòng đúng một object JSON. Bên gửi dùng LF, bên nhận chấp nhận cả CRLF. Newline trong giá trị chuỗi phải escape. Không chấp nhận dòng trống, key lặp, byte UTF-8 lỗi hoặc gói quá 4 MiB trước LF. Chặn độ sâu JSON tối đa 96.
+- Envelope luôn có `v`, `type`, `sessionId`, `body`. Yêu cầu Studio có `id`; trả lời có `replyTo`; sự kiện có `seq` tăng dần từ 1 mỗi kết nối và không cần ACK. Schema quy định kiểu gói; từng byte stream có thể chứa cả phản hồi lẫn sự kiện. WPF dispatch dựa vào `type` và `replyTo`, không giả định thứ tự hoàn tất giữa nhiều yêu cầu độc lập.
+- Mỗi yêu cầu được trả lời đúng một lần. Một ID không được gửi lại trong phiên. Sau timeout, Studio coi kết quả là chưa xác định, hiển thị lỗi và tái lập phiên khi cần. ACK thực hiện xong trước khi phát sự kiện trực tiếp do yêu cầu gây ra. Sự kiện revision/runId cũ bị bỏ qua.
+
+| Message | Hướng | Body và phản hồi |
+| --- | --- | --- |
+| `HELLO` | AHK → WPF | `pid`. Mở phiên sau khi xác minh đầu kia. |
+| `READY` | WPF → AHK | `heartbeatMs:1000`, `watchdogMs:5000`. Trả ACK READY. |
+| `SYNC_CONFIG` | WPF → AHK | `scenario` chứa toàn bộ snapshot. Kiểm tra cấu trúc, tham chiếu và biên dịch trước khi đổi snapshot. Trả ACK SYNCED với ID và revision. Cùng revision và cùng dữ liệu là đồng bộ lại hợp lệ. Cùng revision khác nội dung trả REVISION_CONFLICT, revision thấp hơn trả STALE_REVISION. Muốn đổi scenarioId thì mở phiên mới. |
+| `CMD_START` | WPF → AHK | `scenarioId`, `revision` đã ACK. Yêu cầu idle, HWND hợp lệ và tài nguyên cần dùng đã nạp. Trả ACK STATE cùng runId mới. |
+| `CMD_PAUSE` | WPF → AHK | `paused:true` để tạm ngưng, `false` để chạy tiếp cùng runId. Trả ACK STATE. |
+| `CMD_STOP` | WPF → AHK | Object rỗng. Dừng timer, tác vụ chờ và input, xóa trạng thái phiên. Lặp lệnh khi đã idle vẫn trả ACK STATE. |
+| `CMD_LIST_WINDOWS` | WPF → AHK | Object rỗng. Trả ACK WINDOWS với HWND, tiêu đề và tiến trình. |
+| `CMD_BIND_WINDOW` | WPF → AHK | `hwnd` dạng chuỗi số thập phân, null để bỏ khóa. Trả ACK BOUND. |
+| `CMD_WINDOW_VISIBILITY` | WPF → AHK | `restore`, `offscreen` hoặc `bottom`. Trả ACK WINDOW_VISIBILITY. |
+| `HEARTBEAT` / `HEARTBEAT_ACK` | Hai hướng | Hai đầu gửi ping độc lập và trả pong với `replyTo`. Các gói này không phụ thuộc vòng quét game hay UI thread. |
+| `EVENT_TX_UPDATE` | AHK → WPF | `revision`, `runId`, `signalId`, `active`, `payload`. Phát khi bật, tắt hoặc payload đổi. |
+| `EVENT_BLOCK_ACTIVE` | AHK → WPF | `revision`, `runId`, `programId`, `stackId`, `blockId`, `state` entered/left. Giữ tập highlight theo stack để hỗ trợ nhiều cụm đồng thời. |
+| `EVENT_RUN_STATE` | AHK → WPF | Trạng thái và lý do theo runId. Khi paused, làm mờ highlight. Khi idle hoặc mất phiên, xóa highlight và tín hiệu của runId đó. |
+| `ACK` / `ERROR` | AHK → WPF | Phản hồi gắn với request ID. ERROR có `code`, `message`, `path` JSON Pointer tùy chọn. `replyTo:null` dành cho lỗi phiên khi chưa đọc được ID. |
+
+Sau 5 giây kể từ lần nhận ping/pong hợp lệ cuối cùng, hoặc khi pipe đóng hay PID Studio thoát, AHK hủy phiên, dọn timer/input/capture rồi thoát. WPF cũng ngừng gửi lệnh khi hết hạn hoặc mất pipe. Bước 2 nên gắn engine vào Windows Job Object với kill-on-close để có lớp bảo vệ khi script kẹt trong lời gọi blocking. Watchdog phía engine vẫn cần hoạt động kể cả khi Studio không còn phản hồi. Bước 2 và 3 cần thiết kế thực thi để đọc pipe và timeout vẫn tiến triển khi OCR chạy.
+
+Mở lại kết nối tạo engine và sessionId mới. Studio gửi lại cấu hình rồi chờ người dùng khóa HWND và bấm Bắt đầu. Nếu không thể gửi kịp các sự kiện đã xếp hàng, đóng phiên và làm sạch trạng thái UI để tránh hiển thị một phần chuỗi sự kiện.
+
+## Kiểm tra ngoài JSON Schema và chuyển đổi
+
+Schema kiểm tra hình dạng từng đối tượng. Bộ kiểm tra C# và AHK ở các bước sau cần áp dụng các ràng buộc ngữ nghĩa giống nhau.
+
+1. Kiểm tra ID trùng, kiểu đích tham chiếu, ID ô duy nhất và vùng nằm trong kích thước client.
+2. Kiểm tra cây nhóm, chu trình phụ thuộc, thứ tự luật trước/sau, mục tiêu động và điều kiện an toàn của kỹ năng. Luật chỉ chạy khối phải có program. Luật ảnh/đích đang bật phải có dữ liệu vận hành trước CMD_START.
+3. Giới hạn 100 khối mỗi chương trình trên toàn cây, lồng khối tối đa 8 mức dưới gốc, lồng expression tối đa 12 mức, phép toán tương thích kiểu và `Break` nằm trong vòng lặp. Không thực thi chuỗi như mã AHK.
+4. Kiểm tra vùng/ảnh bắt buộc, đường dẫn chuẩn hóa dưới Resources kể cả sau khi giải quyết reparse point, PID/HWND, kiểu payload biến đổi và không cho ACK snapshot đã lỗi. Các mục chưa hoàn thiện có thể lưu dưới dạng draft nếu cấu trúc hợp lệ.
+5. Khi nhập INI, chuyển tên thành ID ổn định, chuyển A/B/C và chuỗi `@` thành AST, ánh xạ `Depth/Branch/X/Y` sang cây và các cụm. Chuyển wildcard theo ô sang playerSlots. Đọc mã Transmit theo setter/runtime cũ vì thứ tự nhãn và hành vi số trong phiên bản hiện tại có thể khác. Báo những mục thiếu đích hoặc mẫu thay vì tự suy ra tọa độ.
+
+Giao thức v1 ở đây bao phủ đồng bộ và thực thi. Lệnh mở overlay vẽ vùng, chụp mẫu, quét thử và luồng tương tác liên quan của Studio cũ cần đặc tả thêm trước khi thay thế giao thức trong các màn hình đó. Khi chuyển đổi, giữ đường thao tác cũ cho các màn hình chưa có lệnh tương ứng.

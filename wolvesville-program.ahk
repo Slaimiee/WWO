@@ -17,6 +17,25 @@
         return rule.HasOwnProp("program") && rule.program.Length
     }
 
+    static NewId(prefix) {
+        data := Buffer(16)
+        if DllCall("ole32\CoCreateGuid", "Ptr", data, "Int") != 0
+            throw Error("Không thể tạo ID cho workspace.")
+        result := prefix "-"
+        Loop 16
+            result .= Format("{:02x}", NumGet(data, A_Index - 1, "UChar"))
+        return result
+    }
+
+    EnsureIds(rule) {
+        if !rule.HasOwnProp("id")
+            rule.id := WolvesvillePrograms.NewId("rule")
+        if this.Has(rule)
+            for item in rule.program
+                if !item.HasOwnProp("id")
+                    item.id := WolvesvillePrograms.NewId("block")
+    }
+
     Compile(instructions) {
         if instructions.Length > 100
             throw Error("Mỗi chương trình chứa tối đa 100 khối.")
@@ -27,7 +46,7 @@
                 throw Error("Cấu trúc khối lồng nhau không hợp lệ.")
             this.Validate(item)
             block := {kind: item.kind, a: item.a, b: item.b, c: item.c, children: [], other: [],
-                anchor: item.HasOwnProp("x") && item.x != ""}
+                anchor: item.HasOwnProp("x") && item.x != "", id: item.HasOwnProp("id") ? item.id : "block-" A_Index}
             if !item.depth {
                 if item.branch
                     throw Error("Nhánh Nếu không phải nằm trong một khối Nếu.")
@@ -107,6 +126,8 @@
         }
         if lane.Length
             threads[threads.Count + 1] := this.Thread(lane, rule, action, payload)
+        for number, thread in threads
+            thread.stackId := "stack-" thread.stack[1].blocks[1].id
         this.active[index] := {rule: rule, action: action, threads: threads, failed: false}
     }
 
@@ -135,6 +156,8 @@
             return false
         for index, program in this.active.Clone() {
             if !this.rules.actions.IsActive(program.rule.group) {
+                for id, session in program.threads
+                    this.Finish(index, session)
                 this.active.Delete(index)
                 continue
             }
@@ -145,7 +168,7 @@
                     if this.Advance(index, session, hwnd, client, cache)
                         return true
                 } catch as err {
-                    session.finished := true
+                    this.Finish(index, session)
                     program.failed := true
                     this.rules.macro.message.Text := "Khối " session.rule.name " — " err.Message
                 }
@@ -162,6 +185,7 @@
     }
 
     Advance(index, session, hwnd, client, cache) {
+        global studioBridge
         Loop 32 {
             if !session.stack.Length {
                 this.Finish(index, session)
@@ -182,6 +206,13 @@
             }
             node := frame.blocks[frame.pc]
             frame.pc += 1
+            if IsSet(studioBridge) {
+                if session.HasOwnProp("activeBlock") && session.activeBlock != node.id
+                    this.ReportBlock(index, session, session.activeBlock, "left")
+                if !session.HasOwnProp("activeBlock") || session.activeBlock != node.id
+                    this.ReportBlock(index, session, node.id, "entered")
+                session.activeBlock := node.id
+            }
             switch node.kind {
                 case "wait", "waitSeconds":
                     session.wake := A_TickCount + Max(0, Min(60000, this.Number(node.a, session) * (node.kind = "wait" ? 1 : 1000)))
@@ -259,7 +290,17 @@
     }
 
     Finish(index, session) {
+        global studioBridge
+        if IsSet(studioBridge) && session.HasOwnProp("activeBlock")
+            this.ReportBlock(index, session, session.activeBlock, "left")
         session.finished := true
+    }
+
+    ReportBlock(index, session, id, state) {
+        global studioBridge
+        this.EnsureIds(session.rule)
+        studioBridge.Publish("EVENT_BLOCK_ACTIVE", {programId: session.rule.id, stackId: session.stackId,
+            blockId: id, state: state})
     }
 
     LoopBlock(node, frame, session) {

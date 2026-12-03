@@ -1,0 +1,167 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "wolf-demo",
+  "revision": 7,
+  "name": "Nhận diện sói",
+  "scan": {
+    "intervalMs": 450,
+    "defaultTolerance": 8,
+    "phaseRegionId": null,
+    "timerRegionId": null
+  },
+  "regions": [
+    {
+      "id": "slot_1",
+      "name": "Ô 1",
+      "rect": {
+        "x": 674,
+        "y": 27,
+        "width": 296,
+        "height": 225
+      },
+      "clientSize": {
+        "width": 1920,
+        "height": 1111
+      }
+    }
+  ],
+  "playerSlots": [
+    {
+      "seat": 1,
+      "targetRegionId": "slot_1"
+    }
+  ],
+  "resources": [
+    {
+      "id": "wolf",
+      "name": "wolf.png",
+      "variants": [
+        "wolf.png",
+        "Variants/wolf/1.png"
+      ]
+    }
+  ],
+  "recognizers": [
+    {
+      "id": "wolf_at_slot",
+      "name": "Ảnh sói",
+      "match": {
+        "type": "Image",
+        "area": {
+          "type": "Region",
+          "regionId": "slot_1"
+        },
+        "resourceId": "wolf",
+        "tolerance": 8
+      }
+    }
+  ],
+  "groups": [
+    {
+      "id": "in_match",
+      "name": "In-match",
+      "enabled": true,
+      "parentId": null,
+      "receive": {
+        "type": "AlwaysActive"
+      }
+    },
+    {
+      "id": "watch",
+      "name": "Theo dõi",
+      "enabled": true,
+      "parentId": "in_match",
+      "receive": {
+        "type": "Signals",
+        "operator": "AND",
+        "signalIds": [
+          "wolf_seen"
+        ]
+      }
+    }
+  ],
+  "transmits": [
+    {
+      "id": "wolf_seen",
+      "name": "Thấy biểu tượng sói",
+      "enabled": true,
+      "ownerGroupId": "in_match",
+      "matcherId": "wolf_at_slot",
+      "mode": {
+        "type": "AlwaysTransmit"
+      },
+      "payload": {
+        "type": "Position"
+      }
+    }
+  ],
+  "blockSignals": [],
+  "variables": [],
+  "rules": [
+    {
+      "id": "report_wolf",
+      "name": "Báo biểu tượng sói",
+      "groupId": "watch",
+      "enabled": true,
+      "operator": "AND",
+      "conditions": [
+        {
+          "id": "report_signal",
+          "enabled": true,
+          "gateSignalId": null,
+          "check": {
+            "type": "Signal",
+            "signalId": "wolf_seen"
+          }
+        }
+      ],
+      "action": {
+        "type": "RunBlocks"
+      },
+      "programId": "wolf_report",
+      "oncePerRound": false,
+      "priorityClass": "normal",
+      "openingOnly": false,
+      "afterRuleId": null,
+      "excludePreviousTarget": false
+    }
+  ],
+  "setup": [],
+  "programs": [
+    {
+      "id": "wolf_report",
+      "name": "Báo biểu tượng",
+      "stacks": [
+        {
+          "id": "wolf_stack",
+          "position": {
+            "x": 24,
+            "y": 22
+          },
+          "blocks": [
+            {
+              "id": "if_wolf",
+              "type": "If",
+              "condition": {
+                "type": "SignalActive",
+                "signalId": "wolf_seen"
+              },
+              "then": [
+                {
+                  "id": "log_wolf",
+                  "type": "Log",
+                  "template": "Thấy biểu tượng sói ở ô 1"
+                }
+              ],
+              "else": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "blockWorkspace": {
+    "zoom": 1,
+    "positions": []
+  }
+}

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -21,7 +22,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, ListView> lists = new();
     private readonly Dictionary<string, Button> controls = new();
     private readonly Dictionary<string, Button> navigation = new();
-    private StudioConnection? connection;
+    private PipeServerManager? connection;
     private List<string[]> records = [];
     private string page = "control";
     private bool busy;
@@ -45,6 +46,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        var settingsPath = FindStudioSettings();
+        if (settingsPath is not null)
+            RestoreStudioSettings(settingsPath);
         foreach (var item in Pages)
         {
             var button = new Button { Content = item.Title, Style = (Style)FindResource("NavButton") };
@@ -56,7 +60,8 @@ public partial class MainWindow : Window
         {
             try
             {
-                connection = await StudioConnection.StartAsync();
+                connection = await PipeServerManager.StartAsync();
+                connection.EventReceived += message => Dispatcher.BeginInvoke(() => UpdateRuntimeHighlight(message));
                 if (closing)
                 {
                     connection.Dispose();
@@ -81,7 +86,54 @@ public partial class MainWindow : Window
             closing = true;
             heartbeat.Stop();
             connection?.Dispose();
+            if (settingsPath is not null)
+                SaveStudioSettings(settingsPath);
         };
+    }
+
+    private static string? FindStudioSettings()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk")))
+            directory = directory.Parent;
+        return directory is null ? null : Path.Combine(directory.FullName, "StudioSettings.ini");
+    }
+
+    private void RestoreStudioSettings(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+                return;
+            foreach (var line in File.ReadLines(path))
+            {
+                var pair = line.Split('=', 2);
+                if (pair.Length != 2 || !double.TryParse(pair[1], CultureInfo.InvariantCulture, out var value)
+                    || !double.IsFinite(value))
+                    continue;
+                if (pair[0] == "Width" && value >= MinWidth)
+                    Width = Math.Min(value, Math.Max(MinWidth, SystemParameters.WorkArea.Width));
+                if (pair[0] == "Height" && value >= MinHeight)
+                    Height = Math.Min(value, Math.Max(MinHeight, SystemParameters.WorkArea.Height));
+                if (pair[0] == "Maximized" && value == 1)
+                    WindowState = WindowState.Maximized;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void SaveStudioSettings(string path)
+    {
+        try
+        {
+            var bounds = RestoreBounds;
+            var width = bounds.IsEmpty ? Width : bounds.Width;
+            var height = bounds.IsEmpty ? Height : bounds.Height;
+            File.WriteAllText(path, FormattableString.Invariant($"[Window]\nWidth={width}\nHeight={height}\nMaximized={(WindowState == WindowState.Maximized ? 1 : 0)}\n"));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private Task ShowPage(string name) => Exchange([["view", name]]);
@@ -158,7 +210,7 @@ public partial class MainWindow : Window
             "running" => "Đang chạy", "paused" => "Tạm ngưng", _ => "Đã kết nối AHK"
         };
         foreach (var item in navigation)
-            item.Value.IsEnabled = item.Key == "control" || (!running && !capturing);
+            item.Value.IsEnabled = item.Key == "control" || (!capturing && (item.Key == "blocks" || !running));
         StatusLine.Text = page == "control" ? state[6] : "";
         if (boundStatus is not null)
             boundStatus.Text = state[5];
@@ -202,6 +254,7 @@ public partial class MainWindow : Window
         PageScroll.Visibility = editingProgram ? Visibility.Collapsed : Visibility.Visible;
         ProgramPane.Visibility = editingProgram ? Visibility.Visible : Visibility.Collapsed;
         ProgramPane.Children.Clear();
+        renderedBlocks.Clear();
         var activePage = page switch { "step" => "setup", "transmit" => "groups", "rule" or "condition" => "rules",
             "program" => "blocks", _ => page };
         var definition = Pages.First(item => item.Key == activePage);
@@ -209,7 +262,7 @@ public partial class MainWindow : Window
             "condition" => "Điều kiện của luật", "program" => "Ghép khối", _ => definition.Title };
         Description.Text = page switch
         {
-            "transmit" => "Nhận diện ảnh hoặc OCR rồi phát tín hiệu cho nhóm có Receive tương ứng.",
+            "transmit" => "Nhận diện rồi phát tín hiệu và kết quả cho nhóm có Receive tương ứng.",
             "condition" => "Chọn kiểu nhận diện và giá trị cần khớp. Trường tín hiệu là tùy chọn.",
             "program" => "Kéo khối vào workspace của luật. Lưu để macro chạy chuỗi này khi luật khớp.",
             _ => definition.Description
@@ -281,7 +334,7 @@ public partial class MainWindow : Window
             case "transmit":
                 var transmit = Card("Tín hiệu đã tạo");
                 transmit.Children.Add(Table("transmits", 178, choose: true));
-                var signal = FormCard("Nguồn tín hiệu", "name", "owner", "source", "region", "value", "mode", "stop");
+                var signal = FormCard("Nguồn tín hiệu", "name", "owner", "source", "region", "value", "mode", "stop", "payload");
                 signal.Children.Add(Buttons(("new", "+ Transmit"), ("save", "Lưu Transmit"), ("delete", "Xóa"), ("back", "Về nhóm")));
                 break;
             case "rules":

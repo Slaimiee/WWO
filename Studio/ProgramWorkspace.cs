@@ -15,6 +15,7 @@ public partial class MainWindow
     private sealed record ProgramTemplate(string Kind, string Title, string Category, BlockColor Color, string A = "", string B = "", string C = "");
     private sealed class ProgramNode(string kind, string a = "", string b = "", string c = "")
     {
+        public string Id { get; init; } = $"block-{Guid.NewGuid():N}";
         public string Kind { get; } = kind;
         public string[] Values { get; } = [a, b, c];
         public List<ProgramNode> Children { get; } = [];
@@ -26,6 +27,43 @@ public partial class MainWindow
     private sealed record ProgramTarget(string Number, string Name);
     private ProgramDrag? programDrag;
     private string? programCategory;
+    private readonly Dictionary<string, HashSet<string>> activeBlocks = new();
+    private readonly Dictionary<string, Border> renderedBlocks = new();
+    private readonly Dictionary<string, string> runtimeSignals = new();
+
+    private void UpdateRuntimeHighlight(System.Text.Json.JsonElement message)
+    {
+        var body = message.GetProperty("body");
+        var type = message.GetProperty("type").GetString();
+        if (type == "EVENT_RUN_STATE" && body.GetProperty("state").GetString() == "idle")
+        {
+            activeBlocks.Clear();
+            runtimeSignals.Clear();
+        }
+        else if (type == "EVENT_TX_UPDATE")
+        {
+            var signal = body.GetProperty("signalId").GetString()!;
+            var payload = body.GetProperty("payload");
+            if (body.GetProperty("active").GetBoolean())
+                runtimeSignals[signal] = payload.ValueKind == System.Text.Json.JsonValueKind.Null ? "Đang phát" : payload.ToString();
+            else
+                runtimeSignals.Remove(signal);
+        }
+        else if (type == "EVENT_BLOCK_ACTIVE")
+        {
+            var key = body.GetProperty("programId").GetString() + "/" + body.GetProperty("blockId").GetString();
+            var stack = body.GetProperty("stackId").GetString()!;
+            if (!activeBlocks.TryGetValue(key, out var stacks))
+                activeBlocks[key] = stacks = [];
+            if (body.GetProperty("state").GetString() == "entered")
+                stacks.Add(stack);
+            else
+                stacks.Remove(stack);
+        }
+        foreach (var (key, border) in renderedBlocks)
+            border.Opacity = activeBlocks.TryGetValue(key, out var stacks) && stacks.Count > 0 ? 1 : 0;
+        Connection.ToolTip = runtimeSignals.Count == 0 ? null : string.Join("\n", runtimeSignals.Select(entry => $"{entry.Key} · {entry.Value}"));
+    }
 
     private static readonly BlockColor Basic = MakeColor(0x155D9D, 0xE8F4FF, 0x1E88E5);
     private static readonly BlockColor Schedule = MakeColor(0x08678C, 0xE4F7FF, 0x03A9F4);
@@ -84,12 +122,16 @@ public partial class MainWindow
         var availableSignals = records.First(row => row[0] == "signals").Skip(1).ToArray();
         var tree = new List<ProgramNode>();
         var parents = new List<ProgramNode>();
+        var keys = new Dictionary<ProgramNode, string>();
         foreach (var row in records.Where(row => row[0] == "instruction"))
         {
             var depth = int.Parse(row[1], CultureInfo.InvariantCulture);
             if (depth < 0 || depth > parents.Count)
                 throw new InvalidOperationException("Cấu trúc khối trong cấu hình không hợp lệ.");
-            var node = new ProgramNode(row[3], row[4], row[5], row[6]);
+            var node = row.Length > 9 ? new ProgramNode(row[3], row[4], row[5], row[6]) { Id = row[9] }
+                : new ProgramNode(row[3], row[4], row[5], row[6]);
+            if (program.Length > 4)
+                keys[node] = $"{program[4]}/{node.Id}";
             if (depth == 0 && row.Length > 8 && int.TryParse(row[7], out var x) && int.TryParse(row[8], out var y))
                 node.Position = new Point(x, y);
             var owner = depth == 0 ? tree : row[2] == "1" ? parents[depth - 1].Otherwise : parents[depth - 1].Children;
@@ -137,7 +179,7 @@ public partial class MainWindow
         var destination = new ComboBox { ItemsSource = choices, DisplayMemberPath = nameof(ProgramTarget.Name),
             MinWidth = 185, MaxWidth = 320, Margin = new Thickness(0, 0, 8, 8) };
         AutomationProperties.SetName(destination, "Gắn vào luật");
-        var save = BlockButton("Lưu khối", Save);
+        var save = BlockButton(running && !draft ? "Lưu bản nháp" : "Lưu khối", Save);
         save.Style = (Style)FindResource("PrimaryButton");
         save.Margin = new Thickness(0, 0, 8, 8);
         var bar = new WrapPanel();
@@ -354,7 +396,7 @@ public partial class MainWindow
 
         void UpdateSave()
         {
-            save.IsEnabled = !draft || (stacks.Count > 0 && destination.SelectedItem is ProgramTarget);
+            save.IsEnabled = (!running || !draft) && (!draft || (stacks.Count > 0 && destination.SelectedItem is ProgramTarget));
             example.IsEnabled = stacks.Count == 0;
         }
 
@@ -392,7 +434,8 @@ public partial class MainWindow
         Task Save()
         {
             var target = destination.SelectedItem as ProgramTarget;
-            List<string[]> message = [["do", "program", "save", target?.Number ?? "0"]];
+            List<string[]> message = running && !draft && program.Length > 4
+                ? [["draft", program[4]]] : [["do", "program", "save", target?.Number ?? "0"]];
             foreach (var stack in stacks)
                 Write(stack.Nodes, 0, false, stack.Position);
             return Exchange(message.ToArray());
@@ -403,7 +446,7 @@ public partial class MainWindow
                 {
                     message.Add(["node", depth.ToString(CultureInfo.InvariantCulture), otherwise ? "1" : "0",
                         node.Kind, .. node.Values, position?.X.ToString("0", CultureInfo.InvariantCulture) ?? "",
-                        position?.Y.ToString("0", CultureInfo.InvariantCulture) ?? ""]);
+                        position?.Y.ToString("0", CultureInfo.InvariantCulture) ?? "", node.Id]);
                     position = null;
                     Write(node.Children, depth + 1, false);
                     Write(node.Otherwise, depth + 1, true);
@@ -413,6 +456,7 @@ public partial class MainWindow
 
         void Draw()
         {
+            renderedBlocks.Clear();
             content.Children.Clear();
             stacks.RemoveAll(stack => stack.Nodes.Count == 0);
             empty.Visibility = stacks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -571,6 +615,14 @@ public partial class MainWindow
             marked.Children.Add(block);
             marked.Children.Add(Notch(template.Color.Line, false));
             marked.Children.Add(Notch(template.Color.Line, true));
+            if (keys.TryGetValue(node, out var key))
+            {
+                var highlight = new Border { BorderBrush = Brushes.Gold, BorderThickness = new Thickness(3),
+                    CornerRadius = new CornerRadius(6), IsHitTestVisible = false,
+                    Opacity = activeBlocks.TryGetValue(key, out var stacks) && stacks.Count > 0 ? 1 : 0 };
+                marked.Children.Add(highlight);
+                renderedBlocks[key] = highlight;
+            }
             return new Border { Child = marked };
 
             void Socket(int index, string label, char accepted) =>

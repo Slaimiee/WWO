@@ -1,0 +1,795 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:wolvesville:scenario:1",
+  "title": "Wolvesville Studio scenario v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "scenarioId",
+    "revision",
+    "name",
+    "scan",
+    "regions",
+    "playerSlots",
+    "resources",
+    "recognizers",
+    "groups",
+    "transmits",
+    "blockSignals",
+    "variables",
+    "rules",
+    "setup",
+    "programs",
+    "blockWorkspace"
+  ],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "scenarioId": {"$ref": "#/$defs/id"},
+    "revision": {"type": "integer","minimum": 1,"maximum": 2147483647},
+    "name": {"type": "string","maxLength": 120,"minLength": 1},
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intervalMs","defaultTolerance","phaseRegionId","timerRegionId"],
+      "properties": {
+        "intervalMs": {"type": "integer","minimum": 50,"maximum": 60000},
+        "defaultTolerance": {"type": "integer","minimum": 0,"maximum": 255},
+        "phaseRegionId": {"oneOf": [{"$ref": "#/$defs/id"},{"type": "null"}]},
+        "timerRegionId": {"oneOf": [{"$ref": "#/$defs/id"},{"type": "null"}]}
+      }
+    },
+    "regions": {"type": "array","items": {"$ref": "#/$defs/region"},"maxItems": 500,"minItems": 0},
+    "playerSlots": {"type": "array","items": {"$ref": "#/$defs/slots"},"maxItems": 16,"minItems": 0},
+    "resources": {"type": "array","items": {"$ref": "#/$defs/resource"},"maxItems": 500,"minItems": 0},
+    "recognizers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id","name","match"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "name": {"type": "string","maxLength": 120,"minLength": 1},
+          "match": {"$ref": "#/$defs/recognition"}
+        }
+      },
+      "maxItems": 1000,
+      "minItems": 0
+    },
+    "groups": {"type": "array","items": {"$ref": "#/$defs/group"},"maxItems": 200,"minItems": 0},
+    "transmits": {"type": "array","items": {"$ref": "#/$defs/transmit"},"maxItems": 200,"minItems": 0},
+    "blockSignals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id","name"],
+        "properties": {"id": {"$ref": "#/$defs/id"},"name": {"type": "string","maxLength": 120,"minLength": 1}}
+      },
+      "maxItems": 200,
+      "minItems": 0
+    },
+    "variables": {"type": "array","items": {"$ref": "#/$defs/variable"},"maxItems": 200,"minItems": 0},
+    "rules": {"type": "array","items": {"$ref": "#/$defs/rule"},"maxItems": 100,"minItems": 0},
+    "setup": {"type": "array","items": {"$ref": "#/$defs/step"},"maxItems": 100,"minItems": 0},
+    "programs": {"type": "array","items": {"$ref": "#/$defs/program"},"maxItems": 100,"minItems": 0},
+    "blockWorkspace": {"$ref": "#/$defs/workspace"}
+  },
+  "$defs": {
+    "id": {"type": "string","maxLength": 80,"pattern": "^[a-z][a-z0-9_-]{0,79}$"},
+    "color": {"type": "string","pattern": "^#[0-9A-Fa-f]{6}$"},
+    "phase": {"enum": ["night","discussion","voting"]},
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x","y"],
+      "properties": {
+        "x": {"type": "integer","minimum": -32768,"maximum": 32767},
+        "y": {"type": "integer","minimum": -32768,"maximum": 32767}
+      }
+    },
+    "rect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x","y","width","height"],
+      "properties": {
+        "x": {"type": "integer","minimum": 0,"maximum": 32767},
+        "y": {"type": "integer","minimum": 0,"maximum": 32767},
+        "width": {"type": "integer","minimum": 1,"maximum": 32768},
+        "height": {"type": "integer","minimum": 1,"maximum": 32768}
+      }
+    },
+    "region": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","name","rect","clientSize"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string","maxLength": 120,"minLength": 1},
+        "rect": {"$ref": "#/$defs/rect"},
+        "clientSize": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width","height"],
+          "properties": {"width": {"type": "integer","minimum": 1,"maximum": 32768},"height": {"type": "integer","minimum": 1,"maximum": 32768}}
+        }
+      }
+    },
+    "slots": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seat","targetRegionId"],
+      "properties": {
+        "seat": {"type": "integer","minimum": 1,"maximum": 16},
+        "targetRegionId": {"$ref": "#/$defs/id"},
+        "iconRegionId": {"$ref": "#/$defs/id"},
+        "voteRegionId": {"$ref": "#/$defs/id"}
+      }
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","name","variants"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string","maxLength": 120,"minLength": 1},
+        "variants": {
+          "type": "array",
+          "items": {"type": "string","maxLength": 240,"pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.[pP][nN][gG]$"},
+          "maxItems": 100,
+          "minItems": 0,
+          "uniqueItems": true
+        }
+      }
+    },
+    "regionTarget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionId"],
+          "properties": {"type": {"const": "Region"},"regionId": {"$ref": "#/$defs/id"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionRole"],
+          "properties": {"type": {"const": "PlayerSlots"},"regionRole": {"enum": ["target","icon","vote"]}}
+        }
+      ]
+    },
+    "recognition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","area","resourceId","tolerance"],
+          "properties": {
+            "type": {"const": "Image"},
+            "area": {"$ref": "#/$defs/regionTarget"},
+            "resourceId": {"$ref": "#/$defs/id"},
+            "tolerance": {"type": "integer","minimum": 0,"maximum": 255}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","area","format","pattern","foregroundError","backgroundError"],
+          "properties": {
+            "type": {"const": "Pattern"},
+            "area": {"$ref": "#/$defs/regionTarget"},
+            "format": {"const": "FindTextV2"},
+            "pattern": {"type": "string","maxLength": 65536,"minLength": 1},
+            "foregroundError": {"type": "number","minimum": 0,"maximum": 1},
+            "backgroundError": {"type": "number","minimum": 0,"maximum": 1}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionId","offset","color","tolerance"],
+          "properties": {
+            "type": {"const": "PixelColor"},
+            "regionId": {"$ref": "#/$defs/id"},
+            "offset": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["x","y"],
+              "properties": {"x": {"type": "integer","minimum": 0,"maximum": 32767},"y": {"type": "integer","minimum": 0,"maximum": 32767}}
+            },
+            "color": {"$ref": "#/$defs/color"},
+            "tolerance": {"type": "integer","minimum": 0,"maximum": 255}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionId","pattern","dialect"],
+          "properties": {
+            "type": {"const": "Ocr"},
+            "regionId": {"$ref": "#/$defs/id"},
+            "pattern": {"type": "string","maxLength": 4000,"minLength": 1},
+            "dialect": {"const": "AHK_PCRE"},
+            "captureGroup": {"type": "string","maxLength": 40,"pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}
+          }
+        }
+      ]
+    },
+    "value": {
+      "oneOf": [
+        {"type": "null"},
+        {"type": "boolean"},
+        {"type": "number","minimum": -9007199254740991,"maximum": 9007199254740991},
+        {"type": "string","maxLength": 4000},
+        {"type": "array","items": {"$ref": "#/$defs/value"},"maxItems": 100,"minItems": 0}
+      ]
+    },
+    "payload": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionId","x","y","width","height"],
+          "properties": {
+            "type": {"const": "Position"},
+            "regionId": {"$ref": "#/$defs/id"},
+            "x": {"type": "integer","minimum": 0,"maximum": 32767},
+            "y": {"type": "integer","minimum": 0,"maximum": 32767},
+            "width": {"type": "integer","minimum": 1,"maximum": 32768},
+            "height": {"type": "integer","minimum": 1,"maximum": 32768}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","text"],
+          "properties": {"type": {"const": "Text"},"text": {"type": "string","maxLength": 4000}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","value"],
+          "properties": {"type": {"const": "Value"},"value": {"$ref": "#/$defs/value"}}
+        }
+      ]
+    },
+    "expression": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","value"],
+          "properties": {"type": {"const": "Literal"},"value": {"$ref": "#/$defs/value"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","variableId"],
+          "properties": {"type": {"const": "Variable"},"variableId": {"$ref": "#/$defs/id"}}
+        },
+        {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "ElapsedMs"}}},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","signalId"],
+          "properties": {"type": {"const": "SignalActive"},"signalId": {"$ref": "#/$defs/id"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","signalId"],
+          "properties": {"type": {"const": "SignalPayload"},"signalId": {"$ref": "#/$defs/id"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","field"],
+          "properties": {"type": {"const": "MatchField"},"field": {"enum": ["position","text","capture","color","seats"]}}
+        },
+        {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "Phase"}}},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {"type": {"const": "SecondsRemaining"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","operator","left","right"],
+          "properties": {
+            "type": {"const": "Compare"},
+            "operator": {"enum": ["eq","ne","lt","le","gt","ge"]},
+            "left": {"$ref": "#/$defs/expression"},
+            "right": {"$ref": "#/$defs/expression"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","operator","args"],
+          "properties": {
+            "type": {"const": "Logic"},
+            "operator": {"enum": ["and","or","xor"]},
+            "args": {"type": "array","items": {"$ref": "#/$defs/expression"},"maxItems": 16,"minItems": 2}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","operand"],
+          "properties": {"type": {"const": "Not"},"operand": {"$ref": "#/$defs/expression"}}
+        }
+      ]
+    },
+    "receive": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {"type": {"const": "AlwaysActive"}}
+        },
+        {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "None"}}},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","operator","signalIds"],
+          "properties": {
+            "type": {"const": "Signals"},
+            "operator": {"enum": ["AND","OR"]},
+            "signalIds": {"type": "array","items": {"$ref": "#/$defs/id"},"maxItems": 200,"minItems": 1,"uniqueItems": true}
+          }
+        }
+      ]
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","name","enabled","parentId","receive"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string","maxLength": 120,"minLength": 1},
+        "enabled": {"type": "boolean"},
+        "parentId": {"oneOf": [{"$ref": "#/$defs/id"},{"type": "null"}]},
+        "receive": {"$ref": "#/$defs/receive"}
+      }
+    },
+    "transmit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","name","enabled","ownerGroupId","matcherId","mode","payload"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string","maxLength": 120,"minLength": 1},
+        "enabled": {"type": "boolean"},
+        "ownerGroupId": {"oneOf": [{"$ref": "#/$defs/id"},{"type": "null"}]},
+        "matcherId": {"$ref": "#/$defs/id"},
+        "mode": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type"],
+              "properties": {"type": {"const": "AlwaysTransmit"}}
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type","stopSignalId"],
+              "properties": {"type": {"const": "TransmitUntil"},"stopSignalId": {"$ref": "#/$defs/id"}}
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type","pulseMs"],
+              "properties": {"type": {"const": "TransmitOnce"},"pulseMs": {"type": "integer","minimum": 1,"maximum": 60000}}
+            }
+          ]
+        },
+        "payload": {
+          "oneOf": [
+            {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "None"}}},
+            {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "Position"}}},
+            {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "Text"}}},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type","expression"],
+              "properties": {"type": {"const": "Expression"},"expression": {"$ref": "#/$defs/expression"}}
+            }
+          ]
+        }
+      }
+    },
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","matcherId"],
+          "properties": {"type": {"const": "Recognition"},"matcherId": {"$ref": "#/$defs/id"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","signalId"],
+          "properties": {"type": {"const": "Signal"},"signalId": {"$ref": "#/$defs/id"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","phase"],
+          "properties": {"type": {"const": "Phase"},"phase": {"$ref": "#/$defs/phase"},"seconds": {"$ref": "#/$defs/expression"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionId","operator","seconds"],
+          "properties": {
+            "type": {"const": "TimerRegion"},
+            "regionId": {"$ref": "#/$defs/id"},
+            "operator": {"enum": ["eq","lt","le","gt","ge"]},
+            "seconds": {"type": "integer","minimum": 0,"maximum": 999}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionId","sender"],
+          "properties": {
+            "type": {"const": "ChatTarget"},
+            "regionId": {"$ref": "#/$defs/id"},
+            "sender": {"type": "string","maxLength": 120,"minLength": 1}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionRole"],
+          "properties": {
+            "type": {"const": "HighestVote"},
+            "regionRole": {"const": "vote"},
+            "badgeResources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["count","resourceId"],
+                "properties": {"count": {"type": "integer","minimum": 0,"maximum": 16},"resourceId": {"$ref": "#/$defs/id"}}
+              },
+              "maxItems": 17,
+              "minItems": 0
+            }
+          }
+        }
+      ]
+    },
+    "action": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","target"],
+          "properties": {
+            "type": {"const": "Click"},
+            "target": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["type","regionId"],
+                  "properties": {"type": {"const": "Region"},"regionId": {"$ref": "#/$defs/id"}}
+                },
+                {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "MatchedSeat"}}}
+              ]
+            }
+          }
+        },
+        {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "Publish"}}},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","regionId"],
+          "properties": {"type": {"const": "ChatSeats"},"regionId": {"$ref": "#/$defs/id"}}
+        },
+        {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "RunBlocks"}}}
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "groupId",
+        "enabled",
+        "operator",
+        "conditions",
+        "action",
+        "programId",
+        "oncePerRound",
+        "priorityClass",
+        "openingOnly",
+        "afterRuleId",
+        "excludePreviousTarget"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string","maxLength": 120,"minLength": 1},
+        "groupId": {"$ref": "#/$defs/id"},
+        "enabled": {"type": "boolean"},
+        "operator": {"enum": ["AND","OR","XOR"]},
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id","enabled","gateSignalId","check"],
+            "properties": {
+              "id": {"$ref": "#/$defs/id"},
+              "enabled": {"type": "boolean"},
+              "gateSignalId": {"oneOf": [{"$ref": "#/$defs/id"},{"type": "null"}]},
+              "check": {"$ref": "#/$defs/condition"}
+            }
+          },
+          "maxItems": 100,
+          "minItems": 0
+        },
+        "action": {"$ref": "#/$defs/action"},
+        "programId": {"oneOf": [{"$ref": "#/$defs/id"},{"type": "null"}]},
+        "oncePerRound": {"type": "boolean"},
+        "priorityClass": {"enum": ["normal","daySkill"]},
+        "openingOnly": {"type": "boolean"},
+        "afterRuleId": {"oneOf": [{"$ref": "#/$defs/id"},{"type": "null"}]},
+        "excludePreviousTarget": {"type": "boolean"}
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","name","stage","groupId","matcherId","operation"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string","maxLength": 120,"minLength": 1},
+        "stage": {"enum": ["enter","start","after","confirm","home"]},
+        "groupId": {"oneOf": [{"$ref": "#/$defs/id"},{"type": "null"}]},
+        "matcherId": {"$ref": "#/$defs/id"},
+        "operation": {"enum": ["clickMatch","waitForMatch"]}
+      }
+    },
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","name","initialValue"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string","maxLength": 120,"minLength": 1},
+        "initialValue": {"$ref": "#/$defs/value"}
+      }
+    },
+    "stack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","position","blocks"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "position": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x","y"],
+          "properties": {"x": {"type": "integer","minimum": 0,"maximum": 12000},"y": {"type": "integer","minimum": 0,"maximum": 12000}}
+        },
+        "blocks": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 1}
+      }
+    },
+    "program": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","name","stacks"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string","maxLength": 120,"minLength": 1},
+        "stacks": {"type": "array","items": {"$ref": "#/$defs/stack"},"maxItems": 100,"minItems": 0}
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["zoom","positions"],
+      "properties": {
+        "zoom": {"type": "number","minimum": 0.25,"maximum": 4},
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["itemId","position"],
+            "properties": {"itemId": {"$ref": "#/$defs/id"},"position": {"$ref": "#/$defs/point"}}
+          },
+          "maxItems": 1000,
+          "minItems": 0
+        }
+      }
+    },
+    "block": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","body"],
+          "properties": {
+            "type": {"const": "Forever"},
+            "id": {"$ref": "#/$defs/id"},
+            "body": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","intervalMs","body"],
+          "properties": {
+            "type": {"const": "Every"},
+            "id": {"$ref": "#/$defs/id"},
+            "intervalMs": {"$ref": "#/$defs/expression"},
+            "body": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","durationMs"],
+          "properties": {"type": {"const": "Wait"},"id": {"$ref": "#/$defs/id"},"durationMs": {"$ref": "#/$defs/expression"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","condition"],
+          "properties": {"type": {"const": "WaitUntil"},"id": {"$ref": "#/$defs/id"},"condition": {"$ref": "#/$defs/expression"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","condition","body"],
+          "properties": {
+            "type": {"const": "When"},
+            "id": {"$ref": "#/$defs/id"},
+            "condition": {"$ref": "#/$defs/expression"},
+            "body": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","signalId"],
+          "properties": {
+            "type": {"const": "Emit"},
+            "id": {"$ref": "#/$defs/id"},
+            "signalId": {"$ref": "#/$defs/id"},
+            "payload": {"$ref": "#/$defs/expression"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","signalId","body"],
+          "properties": {
+            "type": {"const": "OnSignal"},
+            "id": {"$ref": "#/$defs/id"},
+            "signalId": {"$ref": "#/$defs/id"},
+            "body": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","count","body"],
+          "properties": {
+            "type": {"const": "Repeat"},
+            "id": {"$ref": "#/$defs/id"},
+            "count": {"$ref": "#/$defs/expression"},
+            "body": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","mode","condition","body"],
+          "properties": {
+            "type": {"const": "While"},
+            "id": {"$ref": "#/$defs/id"},
+            "mode": {"enum": ["while","until"]},
+            "condition": {"$ref": "#/$defs/expression"},
+            "body": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","variableId","from","to","step","body"],
+          "properties": {
+            "type": {"const": "Count"},
+            "id": {"$ref": "#/$defs/id"},
+            "variableId": {"$ref": "#/$defs/id"},
+            "from": {"$ref": "#/$defs/expression"},
+            "to": {"$ref": "#/$defs/expression"},
+            "step": {"$ref": "#/$defs/expression"},
+            "body": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","variableId","collection","body"],
+          "properties": {
+            "type": {"const": "ForEach"},
+            "id": {"$ref": "#/$defs/id"},
+            "variableId": {"$ref": "#/$defs/id"},
+            "collection": {"$ref": "#/$defs/expression"},
+            "body": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id"],
+          "properties": {"type": {"const": "Break"},"id": {"$ref": "#/$defs/id"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","condition","then","else"],
+          "properties": {
+            "type": {"const": "If"},
+            "id": {"$ref": "#/$defs/id"},
+            "condition": {"$ref": "#/$defs/expression"},
+            "then": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0},
+            "else": {"type": "array","items": {"$ref": "#/$defs/block"},"maxItems": 100,"minItems": 0}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","variableId","value"],
+          "properties": {
+            "type": {"const": "Set"},
+            "id": {"$ref": "#/$defs/id"},
+            "variableId": {"$ref": "#/$defs/id"},
+            "value": {"$ref": "#/$defs/expression"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","variableId","value"],
+          "properties": {
+            "type": {"const": "Add"},
+            "id": {"$ref": "#/$defs/id"},
+            "variableId": {"$ref": "#/$defs/id"},
+            "value": {"$ref": "#/$defs/expression"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id"],
+          "properties": {"type": {"const": "Action"},"id": {"$ref": "#/$defs/id"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id","template"],
+          "properties": {"type": {"const": "Log"},"id": {"$ref": "#/$defs/id"},"template": {"type": "string","maxLength": 4000}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","id"],
+          "properties": {"type": {"const": "Stop"},"id": {"$ref": "#/$defs/id"}}
+        }
+      ]
+    }
+  }
+}

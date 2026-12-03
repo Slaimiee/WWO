@@ -157,7 +157,7 @@ public partial class MainWindow
             if (!visited.Add(number))
                 return;
             var children = BlockLane(host, $"Nhóm   {group[2]}", Teal);
-            var receive = group.Length > 6
+            var receive = group[5] == "4" ? "None" : group[5] == "3" ? "Always Active" : group.Length > 6
                 ? $"Receive {(group[5] == "2" ? "tất cả" : "bất kỳ")} · {string.Join(", ", group.Skip(6))}"
                 : "Receive mở";
             children.Children.Add(BlockTile("Cấu hình nhóm", Details(group[4] == "1" ? "Đang bật" : "Đã tắt", receive),

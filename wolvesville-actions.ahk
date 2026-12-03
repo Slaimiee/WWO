@@ -11,6 +11,10 @@
     }
 
     Load() {
+        if this.macro.manager.studio && EnvGet("WOLVESVILLE_STUDIO_JSON") = "1" {
+            this.hasConfig := true
+            return
+        }
         path := this.rules.path
         count := IniRead(path, "Groups", "Count", "")
         this.hasConfig := count != ""
@@ -115,7 +119,8 @@
         this.receive := panel.AddListView("x430 y83 w379 h217 Checked -Multi", ["Transmit"])
         this.receive.ModifyCol(1, 350)
         WolvesvilleLists.Register(this.receive, , , true)
-        this.receiveMode := panel.AddDropDownList("x430 y311 w240 Choose1", ["Bất kỳ tín hiệu đã tick", "Tất cả tín hiệu đã tick"])
+        this.receiveChoices := ["OR · Bất kỳ tín hiệu", "AND · Tất cả tín hiệu", "Always Active", "None"]
+        this.receiveMode := panel.AddDropDownList("x430 y311 w240 Choose1", this.receiveChoices)
         this.name := WolvesvilleEdit(panel, "x30 y313 w240", "Tên nhóm")
         this.enabled := panel.AddCheckbox("x283 y316 Checked", "Bật nhóm")
         this.parent := panel.AddDropDownList("x30 y354 w375", [])
@@ -160,7 +165,7 @@
         group := index ? this.groups[index] : {name: "", enabled: 1, parent: "", receives: [], receiveMode: 1}
         this.name.Value := group.name
         this.enabled.Value := group.enabled
-        this.receiveMode.Choose(group.receiveMode)
+        this.receiveMode.Choose(group.receives.Length || group.receiveMode >= 3 ? group.receiveMode : 3)
         names := ["Không có nhóm cha"]
         for name in this.Names()
             names.Push(name)
@@ -193,6 +198,13 @@
         name := Trim(this.name.Value)
         parent := this.parent.Value > 1 ? this.parent.Text : ""
         receives := this.CheckedSignals()
+        mode := this.receiveMode.Value
+        if mode >= 3
+            receives := []
+        else if !receives.Length {
+            this.status.Text := "Chọn ít nhất một tín hiệu hoặc dùng Always Active / None."
+            return
+        }
         oldName := this.index ? this.groups[this.index].name : ""
         updated := this.rules.rules.Clone()
         originalGroups := this.groups
@@ -378,7 +390,9 @@
             group := this.groups[index]
             if !group.enabled
                 return false
-            if checkReceive && group.receives.Length {
+            if checkReceive && group.receiveMode = 4
+                return false
+            if checkReceive && group.receiveMode <= 2 && group.receives.Length {
                 matches := 0
                 for signal in group.receives
                     if this.live.Has(signal)

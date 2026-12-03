@@ -11,7 +11,7 @@
         this.conditionPanel := 0
         this.ocr := 0
         this.types := ["Ảnh", "Ảnh ban ngày", "OCR khớp biểu thức", "Chat M/số", "Đồng hồ > 5 giây",
-            "Timer chung", "Tín hiệu đang đúng", "Phiếu cao nhất", "Danh sách ô có ảnh"]
+            "Timer chung", "Tín hiệu đang đúng", "Phiếu cao nhất", "Danh sách ô có ảnh", "Điểm ảnh RGB", "Mẫu FindText v2"]
         this.modes := ["AND", "OR", "XOR"]
         this.actionTypes := ["Bấm ô", "Phát tín hiệu", "Gửi số ô vào chat", "Chạy khối"]
         this.actions := WolvesvilleActions(this)
@@ -251,7 +251,9 @@
             "Dùng pha và thời gian OCR chung. Bỏ trống vùng. Nhập Discussion, Night hoặc Voting > 5.",
             "Bỏ trống vùng. Nhập tên luật Phát tín hiệu. Nếu tín hiệu mang số ô, đích auto nhận số đó.",
             "Vẽ vote1…vote16, nhập vote*. Nếu OCR bỏ sót chữ số đứng riêng, chụp cả huy hiệu vào vote-0.png…vote-16.png.",
-            "Ví dụ icon* và wolf.png. Trả về toàn bộ số ô có ảnh, có thể dùng để gửi vào chat."]
+            "Ví dụ icon* và wolf.png. Trả về toàn bộ số ô có ảnh, có thể dùng để gửi vào chat.",
+            "Nhập x,y,#RRGGBB,dung sai. Ví dụ 12,8,#FFAA00,10.",
+            "Dán mẫu FindText v2 và chọn vùng nhận diện."]
         this.hint.Text := hints[this.kind.Value]
         hint := this.IsImageCondition(this.kind.Value) ? "Ví dụ abc.png • bỏ trống để tự đặt tên" : hints[this.kind.Value]
         DllCall("SendMessageW", "Ptr", this.conditionValue.Hwnd, "UInt", 0x1501, "Ptr", 1, "WStr", hint, "Ptr")
@@ -272,7 +274,7 @@
             } else if kind = 7 {
                 if !this.IsSignal(value)
                     throw Error("Nhập tên một luật Phát tín hiệu đã tạo.")
-            } else if wildcard && (kind = 1 || kind = 3 || kind = 8 || kind = 9) {
+            } else if wildcard && (kind = 1 || kind = 3 || kind >= 8) {
                 if !RegExMatch(region, "^[a-z][a-z0-9_-]{0,39}\*$")
                     throw Error("Nhập nhóm vùng như icon* hoặc tag*.")
             } else if !RegExMatch(region, "^[a-z][a-z0-9_-]{0,39}$") {
@@ -291,7 +293,10 @@
                 RegExMatch("", value)
             } else if kind = 4 && !value {
                 throw Error("Hãy nhập tên người gửi được phép ra tín hiệu.")
-            }
+            } else if kind = 10
+                this.actions.tx.ParsePixel(value, &x, &y, &color, &tolerance)
+            else if kind = 11 && !value
+                throw Error("Dán mẫu nhận diện FindText v2.")
             if (kind = 8 || kind = 9) && !wildcard
                 throw Error("Cần vùng có dấu *, ví dụ vote* hoặc icon*.")
             condition := {kind: kind, region: region, value: value, enabled: this.conditionEnabled.Value, gate: gate}
@@ -362,6 +367,8 @@
                 once: this.once.Value, skill: this.skill.Value, opening: this.opening.Value,
                 exclude: this.exclude.Value, group: group, action: action,
                 enabled: this.ruleEnabled.Value, conditions: this.draft}
+            if index && this.rules[index].HasOwnProp("id")
+                rule.id := this.rules[index].id
             if index && this.programs.Has(this.rules[index])
                 rule.program := this.rules[index].program
             updated := this.rules.Clone()
@@ -508,6 +515,8 @@
     }
 
     Load() {
+        if this.macro.manager.studio && EnvGet("WOLVESVILLE_STUDIO_JSON") = "1"
+            return
         if !FileExist(this.path)
             return
         Loop Parse IniRead(this.path, "Regions", , ""), Chr(10), Chr(13) {
@@ -553,6 +562,8 @@
     }
 
     Save(rules?) {
+        if this.macro.manager.studio
+            return
         if !IsSet(rules)
             rules := this.rules
         temp := this.path ".tmp"
@@ -996,6 +1007,11 @@
     }
 
     ReadCondition(condition, name, slot, hwnd, client, cache) {
+        if condition.kind = 10 || condition.kind = 11 {
+            matcher := {source: condition.kind - 7, region: name, value: condition.value}
+            return this.actions.tx.Matches(matcher, hwnd, client, cache)
+                ? {slot: slot, signal: "", ambiguous: false, deadline: 0x7FFFFFFFFFFFFFFF} : 0
+        }
         area := this.ScreenArea(name, client)
         if !area || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
             throw Error("Vùng " name " bị che hoặc cửa sổ đã đổi kích thước. Kiểm tra vùng đã vẽ.")

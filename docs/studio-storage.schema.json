@@ -1,0 +1,296 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:wolvesville:studio-storage:2",
+  "title": "Wolvesville Studio persisted workspace",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["revision","scenario"],
+  "properties": {
+    "revision": {"type":"integer","minimum":1,"maximum":2147483647},
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format","scan","regions","groups","transmits","rules","setup"],
+      "properties": {
+        "format": {"const":"studio-compat-2"},
+        "scan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["interval","tolerance","phaseRegion","timeRegion"],
+          "properties": {
+            "interval": {"type":"integer","minimum":50,"maximum":60000},
+            "tolerance": {"type":"integer","minimum":0,"maximum":255},
+            "phaseRegion": {"type":"string","maxLength":120},
+            "timeRegion": {"type":"string","maxLength":120}
+          }
+        },
+        "regions": {"type":"object","additionalProperties":{"$ref":"#/$defs/region"}},
+        "groups": {"type":"array","items":{"$ref":"#/$defs/group"},"maxItems":200},
+        "transmits": {"type":"array","items":{"$ref":"#/$defs/transmit"},"maxItems":200},
+        "rules": {"type":"array","items":{"$ref":"#/$defs/rule"},"maxItems":100},
+        "setup": {"type":"array","items":{"$ref":"#/$defs/step"},"maxItems":100}
+      }
+    }
+  },
+  "$defs": {
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x","y"],
+      "properties": {"x":{"type":"integer","minimum":0,"maximum":12000},"y":{"type":"integer","minimum":0,"maximum":12000}}
+    },
+    "expression": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind","value","operands"],
+      "properties": {
+        "kind": {"enum":["n","t","b","v","e","l","s","c","j","r","!"]},
+        "value": {"type":"string","maxLength":4000},
+        "operands": {"type":"array","items":{"$ref":"#/$defs/expression"},"maxItems":2}
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","type","inputs"],
+      "properties": {
+        "id": {"type":"string","pattern":"^block-[0-9a-f]{32}$"},
+        "type": {
+          "enum": [
+            "repeat",
+            "wait",
+            "ifSignal",
+            "waitSignal",
+            "emit",
+            "onSignal",
+            "set",
+            "add",
+            "count",
+            "each",
+            "ifCompare",
+            "waitSeconds",
+            "every",
+            "while",
+            "untilExpr",
+            "when",
+            "ifExpr",
+            "ifElse",
+            "ifNumber",
+            "ifText",
+            "log",
+            "action",
+            "stop",
+            "forever",
+            "break"
+          ]
+        },
+        "inputs": {
+          "type": "array",
+          "items": {"oneOf":[{"type":"string","maxLength":4000},{"$ref":"#/$defs/expression"}]},
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "body": {"type":"array","items":{"$ref":"#/$defs/node"},"maxItems":100},
+        "then": {"type":"array","items":{"$ref":"#/$defs/node"},"maxItems":100},
+        "else": {"type":"array","items":{"$ref":"#/$defs/node"},"maxItems":100}
+      }
+    },
+    "stack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","position","blocks"],
+      "properties": {
+        "id": {"type":"string","pattern":"^stack-block-[0-9a-f]{32}$"},
+        "position": {"$ref":"#/$defs/position"},
+        "blocks": {"type":"array","items":{"$ref":"#/$defs/node"},"maxItems":100,"minItems":1}
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "mode",
+        "target",
+        "after",
+        "once",
+        "skill",
+        "opening",
+        "exclude",
+        "group",
+        "action",
+        "enabled",
+        "conditions"
+      ],
+      "properties": {
+        "id": {"type":"string","pattern":"^rule-[0-9a-f]{32}$"},
+        "name": {"type":"string","minLength":1,"maxLength":120},
+        "mode": {"type":"integer","minimum":1,"maximum":3},
+        "target": {"type":"string","maxLength":120},
+        "after": {"type":"string","maxLength":120},
+        "once": {"enum":[0,1]},
+        "skill": {"enum":[0,1]},
+        "opening": {"enum":[0,1]},
+        "exclude": {"enum":[0,1]},
+        "group": {"type":"string","maxLength":120},
+        "action": {"type":"integer","minimum":1,"maximum":4},
+        "enabled": {"enum":[0,1]},
+        "conditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind","region","value","enabled","gate"],
+            "properties": {
+              "kind": {"type":"integer","minimum":1,"maximum":11},
+              "region": {"type":"string","maxLength":120},
+              "value": {"type":"string","maxLength":65536},
+              "enabled": {"enum":[0,1]},
+              "gate": {"type":"string","maxLength":120}
+            }
+          },
+          "maxItems": 100
+        },
+        "program": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stacks"],
+          "properties": {"stacks":{"type":"array","items":{"$ref":"#/$defs/stack"},"maxItems":100}}
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name","enabled","parent","receives","receiveMode"],
+      "properties": {
+        "name": {"type":"string","minLength":1,"maxLength":120},
+        "enabled": {"enum":[0,1]},
+        "parent": {"type":"string","maxLength":120},
+        "receives": {"type":"array","items":{"type":"string","minLength":1,"maxLength":120},"maxItems":200},
+        "receiveMode": {"type":"integer","minimum":1,"maximum":4}
+      }
+    },
+    "region": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x","y","w","h","clientW","clientH"],
+      "properties": {
+        "x": {"type":"integer","minimum":0,"maximum":32767},
+        "y": {"type":"integer","minimum":0,"maximum":32767},
+        "w": {"type":"integer","minimum":1,"maximum":32768},
+        "h": {"type":"integer","minimum":1,"maximum":32768},
+        "clientW": {"type":"integer","minimum":1,"maximum":32768},
+        "clientH": {"type":"integer","minimum":1,"maximum":32768}
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label","file","stage","source","group","wait","region","pattern"],
+      "properties": {
+        "label": {"type":"string","minLength":1,"maxLength":120},
+        "file": {"type":"string","maxLength":240},
+        "stage": {"type":"integer","minimum":1,"maximum":5},
+        "source": {"type":"integer","minimum":1,"maximum":2},
+        "group": {"type":"string","maxLength":120},
+        "wait": {"enum":[0,1]},
+        "region": {"type":"string","maxLength":120},
+        "pattern": {"type":"string","maxLength":65536}
+      }
+    },
+    "literal": {
+      "oneOf": [
+        {"type":"null"},
+        {"type":"boolean"},
+        {"type":"number"},
+        {"type":"string","maxLength":4000},
+        {"type":"array","items":{"$ref":"#/$defs/literal"},"maxItems":100}
+      ]
+    },
+    "payload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","value"],
+          "properties": {"type":{"const":"Literal"},"value":{"$ref":"#/$defs/literal"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","field"],
+          "properties": {"type":{"const":"MatchField"},"field":{"enum":["text","capture","position","color","seats"]}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","signalId"],
+          "properties": {"type":{"const":"SignalPayload"},"signalId":{"type":"string","minLength":1,"maxLength":120}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","signalId"],
+          "properties": {"type":{"const":"SignalActive"},"signalId":{"type":"string","minLength":1,"maxLength":120}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","variableId"],
+          "properties": {"type":{"const":"Variable"},"variableId":{"type":"string","minLength":1,"maxLength":120}}
+        },
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"Phase"}}},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {"type":{"const":"SecondsRemaining"}}
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","operator","left","right"],
+          "properties": {
+            "type": {"const":"Compare"},
+            "operator": {"enum":["eq","ne","lt","le","gt","ge"]},
+            "left": {"$ref":"#/$defs/payload"},
+            "right": {"$ref":"#/$defs/payload"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","operator","args"],
+          "properties": {
+            "type": {"const":"Logic"},
+            "operator": {"enum":["and","or","xor"]},
+            "args": {"type":"array","items":{"$ref":"#/$defs/payload"},"maxItems":16,"minItems":2}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type","operand"],
+          "properties": {"type":{"const":"Not"},"operand":{"$ref":"#/$defs/payload"}}
+        }
+      ]
+    },
+    "transmit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name","owner","source","region","value","mode","stop"],
+      "properties": {
+        "name": {"type":"string","minLength":1,"maxLength":120},
+        "owner": {"type":"string","maxLength":120},
+        "source": {"type":"integer","minimum":1,"maximum":4},
+        "region": {"type":"string","maxLength":120},
+        "value": {"type":"string","maxLength":65536},
+        "mode": {"type":"integer","minimum":1,"maximum":3},
+        "stop": {"type":"string","maxLength":120},
+        "payload": {"$ref":"#/$defs/payload"}
+      }
+    }
+  }
+}

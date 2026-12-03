@@ -4,6 +4,7 @@
         this.macro := actions.macro
         this.items := []
         this.modes := ["Always transmit", "Transmit until", "Transmit once"]
+        this.sources := ["Ảnh PNG", "OCR", "Điểm ảnh RGB", "Mẫu FindText v2"]
         this.Reset()
     }
 
@@ -14,7 +15,7 @@
             this.items.Push({name: IniRead(path, section, "Name", section), owner: IniRead(path, section, "Owner", ""),
                 source: Integer(IniRead(path, section, "Source", "1")), region: IniRead(path, section, "Region", ""),
                 value: IniRead(path, section, "Value", ""), mode: Integer(IniRead(path, section, "Mode", "1")),
-                stop: IniRead(path, section, "Stop", "")})
+                stop: IniRead(path, section, "Stop", ""), payloadExpression: IniRead(path, section, "PayloadExpression", "")})
         }
     }
 
@@ -23,6 +24,9 @@
         for index, item in this.items
             for key in ["Name", "Owner", "Source", "Region", "Value", "Mode", "Stop"]
                 IniWrite(item.%StrLower(key)%, path, "Transmit" index, key)
+        for index, item in this.items
+            if item.HasOwnProp("payloadExpression") && item.payloadExpression
+                IniWrite(item.payloadExpression, path, "Transmit" index, "PayloadExpression")
     }
 
     Has(name) {
@@ -44,24 +48,36 @@
 
     Prepare() {
         this.templates := Map()
+        this.payloads := Map()
         for item in this.items {
             if item.source = 1 && !this.templates.Has(item.value) {
                 samples := this.macro.LoadSamples(item.value)
                 if samples.Length
                     this.templates[item.value] := samples
             }
+            if item.HasOwnProp("payloadExpression") && item.payloadExpression {
+                expression := WolvesvilleJson.Parse(item.payloadExpression)
+                this.actions.rules.programs.expressions.ValidatePayload(expression)
+                this.payloads[item.name] := expression
+            }
         }
     }
 
-    Merge() {
-        for name, value in this.published
-            this.actions.live[name] := value
+    Merge(background := false) {
+        if background {
+            for item in this.items
+                if this.CanScanBackground(item) && this.published.Has(item.name)
+                    this.actions.live[item.name] := this.published[item.name]
+        } else {
+            for name, value in this.published
+                this.actions.live[name] := value
+        }
     }
 
-    Sample(hwnd, client, cache, publishRules := 0, pruneRules := 0) {
+    Sample(hwnd, client, cache, publishRules := 0, pruneRules := 0, background := false) {
         now := A_TickCount
         if now + 15 < this.nextScan {
-            this.Merge()
+            this.Merge(background)
             return
         }
         this.nextScan := now + this.macro.interval
@@ -76,7 +92,7 @@
             if publishRules
                 publishRules.Call()
             for item in this.items {
-                if checked.Has(item.name) || !this.actions.IsActive(item.owner)
+                if (background && !this.CanScanBackground(item)) || checked.Has(item.name) || !this.actions.IsActive(item.owner)
                     continue
                 checked[item.name] := true
                 state := this.state.Get(item.name, {stopped: false, latched: false, until: 0})
@@ -93,7 +109,16 @@
                     if !matched
                         continue
                 }
-                value := {seat: 0, seats: Map(), signal: "", deadline: 0x7FFFFFFFFFFFFFFF}
+                payload := state.HasOwnProp("payload") ? state.payload : matched
+                if !state.HasOwnProp("payload") && this.HasOwnProp("payloads") && this.payloads.Has(item.name) {
+                    value := this.actions.rules.programs.expressions.PayloadValue(this.payloads[item.name], matched, this.actions)
+                    payload := Type(value) = "String" ? {type: "Text", text: value}
+                        : IsObject(value) && value.HasOwnProp("type") && value.type = "Position" ? value
+                        : {type: "Value", value: value}
+                }
+                if IsObject(payload) && payload.HasOwnProp("color")
+                    payload.DeleteProp("color")
+                value := {seat: 0, seats: Map(), signal: "", deadline: 0x7FFFFFFFFFFFFFFF, payload: payload}
                 this.published[item.name] := value
                 this.actions.live[item.name] := value
             }
@@ -126,7 +151,7 @@
             if !this.published.Has(item.name) || this.state.Has(item.name) || item.mode = 1
                 continue
             this.state[item.name] := {stopped: false, latched: item.mode = 2,
-                until: item.mode = 3 ? now + Max(900, this.macro.interval * 2) : 0}
+                until: item.mode = 3 ? now + Max(900, this.macro.interval * 2) : 0, payload: this.published[item.name].payload}
         }
     }
 
@@ -139,17 +164,100 @@
 
     Matches(item, hwnd, client, cache) {
         area := this.actions.rules.ScreenArea(item.region, client)
-        if !area || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+        if !area
+            return false
+        if item.source = 4 {
+            backend := this.FindTextBackend()
+            if !backend || !HasMethod(backend, "Find") || !HasMethod(backend, "BindWindow")
+                throw Error("Thiếu thư viện Lib\FindText.ahk tương thích FindText.Find / BindWindow.")
+            backend.BindWindow(hwnd, 2)
+            try {
+                x := y := 0
+                hit := backend.Find(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
+                    0, 0, item.value, 1, 0)
+                if !hit
+                    return false
+                found := hit[1]
+                return this.Position(item.region, client, found.1, found.2, found.3, found.4)
+            } finally backend.BindWindow(0)
+        }
+        if item.source = 3
+            return this.MatchPixel(item, hwnd, client, area)
+        if !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
             return false
         if item.source = 1 {
             if !this.templates.Has(item.value)
                 throw Error("Chưa có " item.value ".")
-            return !!this.macro.Find(hwnd, area, this.templates[item.value])
+            hit := this.macro.Find(hwnd, area, this.templates[item.value])
+            return hit ? this.Position(item.region, client, hit.x, hit.y, hit.w, hit.h) : false
         }
         for line in this.actions.rules.ReadText(item.region, hwnd, client, cache).lines
-            if RegExMatch(line, item.value)
-                return true
+            if RegExMatch(line, item.value, &match) {
+                text := match[0]
+                Loop match.Count
+                    if match.Name(A_Index) = "payload" {
+                        text := match[A_Index]
+                        break
+                    }
+                return {type: "Text", text: text}
+            }
         return false
+    }
+
+    Position(region, client, x, y, w, h) {
+        return {type: "Position", regionId: region, x: x - client.x, y: y - client.y, width: w, height: h}
+    }
+
+    CanScanBackground(item) {
+        backend := this.FindTextBackend()
+        return backend && HasMethod(backend, "BindWindow") && (item.source = 4 && HasMethod(backend, "Find")
+            || item.source = 3 && HasMethod(backend, "GetBitsFromScreen"))
+    }
+
+    FindTextBackend() {
+        name := "FindText"
+        try return %name%
+        catch UnsetError
+            return 0
+    }
+
+    MatchPixel(item, hwnd, client, area) {
+        this.ParsePixel(item.value, &dx, &dy, &color, &tolerance)
+        if dx >= area.w || dy >= area.h
+            throw Error("Điểm ảnh nằm ngoài vùng nhận diện.")
+        x := area.x + dx, y := area.y + dy
+        if this.macro.OwnsArea(hwnd, x, y, 1, 1) {
+            actual := Integer(PixelGetColor(x, y))
+        } else if this.CanScanBackground(item) {
+            backend := this.FindTextBackend()
+            if WinGetMinMax(hwnd) = -1
+                return false
+            scanX := x, scanY := y, w := 1, h := 1
+            backend.BindWindow(hwnd, 2)
+            try {
+                bits := backend.GetBitsFromScreen(&scanX, &scanY, &w, &h, 1, &originX, &originY, &width, &height)
+                if !bits.Scan0 || w != 1 || h != 1 || scanX != x || scanY != y
+                    return false
+                actual := NumGet(bits.Scan0 + (y - originY) * bits.Stride + (x - originX) * 4, "UInt") & 0xFFFFFF
+            } finally backend.BindWindow(0)
+        } else {
+            return false
+        }
+        for shift in [0, 8, 16]
+            if Abs(((actual >> shift) & 255) - ((color >> shift) & 255)) > tolerance
+                return false
+        result := this.Position(item.region, client, x, y, 1, 1)
+        result.color := Format("#{:06X}", actual)
+        return result
+    }
+
+    ParsePixel(value, &x, &y, &color, &tolerance) {
+        if !RegExMatch(value, "i)^\s*(\d{1,5})\s*,\s*(\d{1,5})\s*,\s*#([a-f0-9]{6})(?:\s*,\s*(\d{1,3}))?\s*$", &m)
+            throw Error("Nhập điểm ảnh theo mẫu 12,8,#FFAA00,10.")
+        x := Integer(m[1]), y := Integer(m[2]), color := Integer("0x" m[3])
+        tolerance := m[4] = "" ? this.macro.tolerance : Integer(m[4])
+        if tolerance > 255
+            throw Error("Dung sai điểm ảnh phải nằm trong 0–255.")
     }
 
     Build(window) {
@@ -163,7 +271,7 @@
         panel.AddText("x439 y83", "Tên Transmit")
         this.name := WolvesvilleEdit(panel, "x439 y106 w370", "Ví dụ Đã thấy vai Xạ thủ")
         this.owner := panel.AddDropDownList("x439 y146 w370", [])
-        this.source := panel.AddDropDownList("x439 y184 w222 Choose1", ["Ảnh PNG", "OCR khớp biểu thức"])
+        this.source := panel.AddDropDownList("x439 y184 w222 Choose1", this.sources)
         this.source.OnEvent("Change", (*) => this.RefreshSources())
         this.region := panel.AddComboBox("x439 y224 w370", [])
         WolvesvilleCue(this.region, "Tên vùng nhận diện")
@@ -171,9 +279,10 @@
         WolvesvilleCue(this.value, "Tên PNG hoặc biểu thức OCR")
         this.mode := panel.AddDropDownList("x439 y304 w370 Choose1", this.modes)
         this.stop := panel.AddComboBox("x439 y344 w370", [])
+        this.payload := WolvesvilleEdit(panel, "x439 y378 w370", "Expression JSON • để trống để gửi kết quả nhận diện")
         WolvesvilleCue(this.stop, "Tín hiệu dừng • chỉ dùng cho Until")
         this.mode.OnEvent("Change", (*) => this.DescribeMode())
-        WolvesvilleLine(panel, 30, 398, 779)
+        WolvesvilleLine(panel, 30, 408, 779)
         panel.AddButton("x30 y414 w122", "+ Transmit").OnEvent("Click", (*) => this.Select(0))
         panel.AddButton("x162 y414 w112", "Lưu").OnEvent("Click", ObjBindMethod(this, "Commit"))
         panel.AddButton("x284 y414 w112", "Xóa").OnEvent("Click", ObjBindMethod(this, "Delete"))
@@ -206,6 +315,7 @@
         this.mode.Choose(item.mode)
         WolvesvilleFill(this.stop, this.actions.rules.SignalNames())
         this.stop.Text := item.stop
+        this.payload.Value := item.HasOwnProp("payloadExpression") ? item.payloadExpression : ""
         this.DescribeMode()
     }
 
@@ -246,11 +356,14 @@
                     throw Error("Nhập tên ảnh PNG trong Resources.")
                 if !RegExMatch(value, "i)\.png$")
                     value .= ".png"
-            } else {
+            } else if source = 2 {
                 if !value
                     throw Error("Nhập biểu thức OCR.")
                 RegExMatch("", value)
-            }
+            } else if source = 3
+                this.ParsePixel(value, &x, &y, &color, &tolerance)
+            else if !value
+                throw Error("Dán mẫu nhận diện FindText v2.")
             mode := this.mode.Value
             stop := mode = 2 ? Trim(this.stop.Text) : ""
             if stop && (stop = name || !this.actions.rules.IsSignal(stop))
@@ -259,7 +372,14 @@
             if owner && this.actions.GroupReceives(owner, name)
                 throw Error("Nhóm phát cần một tín hiệu Receive khác để kích hoạt.")
             updated := this.items.Clone()
-            item := {name: name, owner: owner, source: source, region: region, value: value, mode: mode, stop: stop}
+            expression := Trim(this.payload.Value)
+            if expression {
+                tree := WolvesvilleJson.Parse(expression)
+                this.actions.rules.programs.expressions.ValidatePayload(tree)
+                expression := WolvesvilleJson.Dump(tree)
+            }
+            item := {name: name, owner: owner, source: source, region: region, value: value, mode: mode, stop: stop,
+                payloadExpression: expression}
             if this.index
                 updated[this.index] := item
             else

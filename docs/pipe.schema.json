@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:wolvesville:pipe:1",
+  "title": "Wolvesville Studio Named Pipe JSON Lines v1",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "HELLO"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pid"],
+          "properties": {"pid": {"type": "integer","minimum": 1,"maximum": 4294967295}}
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "READY"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["heartbeatMs","watchdogMs"],
+          "properties": {"heartbeatMs": {"const": 1000},"watchdogMs": {"const": 5000}}
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "SYNC_CONFIG"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenario"],
+          "properties": {"scenario": {"$ref": "urn:wolvesville:scenario:1"}}
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "CMD_START"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scenarioId","revision"],
+          "properties": {"scenarioId": {"$ref": "urn:wolvesville:scenario:1#/$defs/id"},"revision": {"$ref": "#/$defs/revision"}}
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "CMD_STOP"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {"type": "object","additionalProperties": false,"required": [],"properties": {}}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "CMD_PAUSE"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {"type": "object","additionalProperties": false,"required": ["paused"],"properties": {"paused": {"type": "boolean"}}}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "CMD_LIST_WINDOWS"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {"type": "object","additionalProperties": false,"required": [],"properties": {}}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "CMD_BIND_WINDOW"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hwnd"],
+          "properties": {"hwnd": {"oneOf": [{"$ref": "#/$defs/hwnd"},{"type": "null"}]}}
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "CMD_WINDOW_VISIBILITY"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {"mode": {"enum": ["restore","offscreen","bottom"]}}
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "HEARTBEAT"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "id": {"$ref": "#/$defs/token"},
+        "body": {"type": "object","additionalProperties": false,"required": [],"properties": {}}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","replyTo","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "HEARTBEAT_ACK"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "replyTo": {"$ref": "#/$defs/token"},
+        "body": {"type": "object","additionalProperties": false,"required": [],"properties": {}}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","replyTo","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "ACK"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "replyTo": {"$ref": "#/$defs/token"},
+        "body": {
+          "oneOf": [
+            {"type": "object","additionalProperties": false,"required": ["type"],"properties": {"type": {"const": "READY"}}},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type","scenarioId","revision","apply"],
+              "properties": {
+                "type": {"const": "SYNCED"},
+                "scenarioId": {"$ref": "urn:wolvesville:scenario:1#/$defs/id"},
+                "revision": {"$ref": "#/$defs/revision"},
+                "apply": {"const": "immediate"}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type","state","runId"],
+              "properties": {
+                "type": {"const": "STATE"},
+                "state": {"enum": ["idle","running","paused"]},
+                "runId": {"oneOf": [{"$ref": "#/$defs/token"},{"type": "null"}]}
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type","windows"],
+              "properties": {
+                "type": {"const": "WINDOWS"},
+                "windows": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["hwnd","title","exe"],
+                    "properties": {
+                      "hwnd": {"$ref": "#/$defs/hwnd"},
+                      "title": {"type": "string","maxLength": 4000},
+                      "exe": {"type": "string","maxLength": 4000}
+                    }
+                  },
+                  "maxItems": 500,
+                  "minItems": 0
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type","hwnd"],
+              "properties": {"type": {"const": "BOUND"},"hwnd": {"oneOf": [{"$ref": "#/$defs/hwnd"},{"type": "null"}]}}
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type","mode"],
+              "properties": {"type": {"const": "WINDOW_VISIBILITY"},"mode": {"enum": ["restore","offscreen","bottom"]}}
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","replyTo","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "ERROR"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "replyTo": {"oneOf": [{"$ref": "#/$defs/token"},{"type": "null"}]},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code","message"],
+          "properties": {
+            "code": {
+              "enum": [
+                "BAD_MESSAGE",
+                "UNSUPPORTED_VERSION",
+                "INVALID_CONFIG",
+                "STALE_REVISION",
+                "REVISION_CONFLICT",
+                "BUSY",
+                "INVALID_STATE",
+                "TARGET_UNAVAILABLE",
+                "INTERNAL"
+              ]
+            },
+            "message": {"type": "string","maxLength": 1024,"minLength": 1},
+            "path": {"type": "string","maxLength": 240}
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","seq","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "EVENT_TX_UPDATE"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "seq": {"$ref": "#/$defs/seq"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision","runId","signalId","active","payload"],
+          "properties": {
+            "revision": {"$ref": "#/$defs/revision"},
+            "runId": {"$ref": "#/$defs/token"},
+            "signalId": {"$ref": "urn:wolvesville:scenario:1#/$defs/id"},
+            "active": {"type": "boolean"},
+            "payload": {"$ref": "urn:wolvesville:scenario:1#/$defs/payload"}
+          },
+          "if": {"properties": {"active": {"const": false}}},
+          "then": {"properties": {"payload": {"type": "null"}}}
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","seq","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "EVENT_BLOCK_ACTIVE"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "seq": {"$ref": "#/$defs/seq"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision","runId","programId","stackId","blockId","state"],
+          "properties": {
+            "revision": {"$ref": "#/$defs/revision"},
+            "runId": {"$ref": "#/$defs/token"},
+            "programId": {"$ref": "urn:wolvesville:scenario:1#/$defs/id"},
+            "stackId": {"$ref": "urn:wolvesville:scenario:1#/$defs/id"},
+            "blockId": {"$ref": "urn:wolvesville:scenario:1#/$defs/id"},
+            "state": {"enum": ["entered","left"]}
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v","type","sessionId","seq","body"],
+      "properties": {
+        "v": {"const": 1},
+        "type": {"const": "EVENT_RUN_STATE"},
+        "sessionId": {"$ref": "#/$defs/token"},
+        "seq": {"$ref": "#/$defs/seq"},
+        "body": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision","runId","state","reason"],
+          "properties": {
+            "revision": {"$ref": "#/$defs/revision"},
+            "runId": {"$ref": "#/$defs/token"},
+            "state": {"enum": ["running","paused","idle"]},
+            "reason": {"enum": ["started","resumed","paused","stopped","completed","error"]}
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "token": {"type": "string","pattern": "^[a-f0-9]{32}$"},
+    "revision": {"type": "integer","minimum": 1,"maximum": 2147483647},
+    "seq": {"type": "integer","minimum": 1,"maximum": 9007199254740991},
+    "hwnd": {"type": "string","pattern": "^[1-9][0-9]{0,19}$"}
+  }
+}

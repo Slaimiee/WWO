@@ -1,5 +1,5 @@
 ﻿#Requires AutoHotkey v2.0
-#SingleInstance Force
+#SingleInstance Off
 #Include %A_LineFile%\..\wolvesville-rules.ahk
 #Include %A_LineFile%\..\wolvesville-ocr.ahk
 #Include %A_LineFile%\..\wolvesville-actions.ahk
@@ -8,6 +8,9 @@
 #Include %A_LineFile%\..\wolvesville-transmit.ahk
 #Include %A_LineFile%\..\wolvesville-program.ahk
 #Include %A_LineFile%\..\wolvesville-expressions.ahk
+#Include %A_LineFile%\..\wolvesville-json.ahk
+#Include %A_LineFile%\..\StudioBridge.ahk
+#Include *i %A_LineFile%\..\Lib\FindText.ahk
 #Include %A_LineFile%\..\wolvesville-studio-bridge.ahk
 
 CoordMode("Pixel", "Screen")
@@ -480,8 +483,8 @@ class WolvesvilleMacro {
             this.homeMatch := 0
             this.rules.ResetScan()
             this.rules.actions.ClearLive()
-            this.rules.actions.tx.Invalidate()
-            this.liveStatus.Text := ""
+            this.rules.actions.tx.Sample(hwnd, this.ClientArea(hwnd), Map(), 0, 0, true)
+            this.rules.actions.Report()
             this.message.Text := "Đang chờ cửa sổ Wolvesville đã khóa được đưa ra trước."
             return
         }
