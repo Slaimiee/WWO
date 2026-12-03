@@ -194,11 +194,12 @@
         "label": {"type":"string","minLength":1,"maxLength":120},
         "file": {"type":"string","maxLength":240},
         "stage": {"type":"integer","minimum":1,"maximum":5},
-        "source": {"type":"integer","minimum":1,"maximum":2},
+        "source": {"type":"integer","minimum":1,"maximum":3},
         "group": {"type":"string","maxLength":120},
         "wait": {"enum":[0,1]},
         "region": {"type":"string","maxLength":120},
-        "pattern": {"type":"string","maxLength":65536}
+        "pattern": {"type":"string","maxLength":65536},
+        "clickRegion": {"type":"string","maxLength":120}
       }
     },
     "literal": {

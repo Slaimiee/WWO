@@ -11,6 +11,7 @@
 #Include %A_LineFile%\..\wolvesville-expressions.ahk
 #Include %A_LineFile%\..\wolvesville-json.ahk
 #Include %A_LineFile%\..\StudioBridge.ahk
+#Include %A_LineFile%\..\Recorder.ahk
 #Include *i %A_LineFile%\..\Lib\FindText.ahk
 #Include %A_LineFile%\..\wolvesville-studio-bridge.ahk
 
@@ -27,6 +28,20 @@ studioBridge := WolvesvilleStudioBridge(manager, A_Args[1], manager.studioPid)
 #HotIf IsSet(manager) && manager.macro.state != "idle"
 F8::manager.macro.Pause()
 F9::manager.macro.Stop()
+#HotIf
+
+#HotIf IsSet(studioBridge) && studioBridge.recorder.active
+F10::studioBridge.recorder.Stop()
+#HotIf IsSet(studioBridge) && studioBridge.recorder.active && WinActive(studioBridge.recorder.hwnd)
+~LButton::studioBridge.recorder.MouseDown()
+~LButton Up::studioBridge.recorder.MouseUp()
+~Enter::studioBridge.recorder.Key("Enter")
+~Escape::studioBridge.recorder.Key("Escape")
+~Tab::studioBridge.recorder.Key("Tab")
+~Up::studioBridge.recorder.Key("Up")
+~Down::studioBridge.recorder.Key("Down")
+~Left::studioBridge.recorder.Key("Left")
+~Right::studioBridge.recorder.Key("Right")
 #HotIf
 
 class WolvesvilleWindows {
@@ -398,7 +413,7 @@ class WolvesvilleMacro {
             this.sampleStatus.Text := note
         } else if !step {
             this.sampleStatus.Text := "Bấm + Bước để tạo mới hoặc chọn một bước để chỉnh sửa."
-        } else if step.source = 2 {
+        } else if step.source != 1 {
             this.sampleStatus.Text := "Đọc vùng " step.region " — " step.pattern
         } else {
             count := this.SamplePaths(step.file).Length
@@ -554,7 +569,9 @@ class WolvesvilleMacro {
             if !this.steps[this.step].wait {
                 if !this.background && !this.OwnsArea(hwnd, x, y, found.w, found.h)
                     return
-                if !this.ClickTarget(hwnd, x + found.w // 2, y + found.h // 2)
+                step := this.steps[this.step]
+                target := step.HasOwnProp("clickRegion") ? this.rules.ScreenArea(step.clickRegion, client) : found
+                if !target || !this.ClickTarget(hwnd, target.x + target.w // 2, target.y + target.h // 2)
                     return
             }
             if this.step = this.setup.start {

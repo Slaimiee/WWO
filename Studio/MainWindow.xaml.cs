@@ -65,10 +65,19 @@ public partial class MainWindow : Window
                 connection = await PipeServerManager.StartAsync();
                 connection.EventReceived += message =>
                 {
+                    if (message.GetProperty("type").GetString() is "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED")
+                    {
+                        Dispatcher.BeginInvoke(async () => await HandleRecordingEvent(message));
+                        return;
+                    }
                     var update = ScenarioAdapter.DecodeEvent(message);
                     Dispatcher.BeginInvoke(() => ApplyWorkspaceEvent(update));
                 };
-                connection.Disconnected += () => Dispatcher.BeginInvoke(ClearWorkspaceFeedback);
+                connection.Disconnected += () => Dispatcher.BeginInvoke(() =>
+                {
+                    RestoreAfterRecording();
+                    ClearWorkspaceFeedback();
+                });
                 if (closing)
                 {
                     connection.Dispose();
@@ -85,7 +94,7 @@ public partial class MainWindow : Window
         };
         heartbeat.Tick += async (_, _) =>
         {
-            if (running || restoringCapture || page == "control")
+            if (!recording && !reviewingRecording && (running || restoringCapture || page == "control"))
                 await Exchange([["state"]], render: false);
         };
         Closed += (_, _) =>
@@ -159,7 +168,7 @@ public partial class MainWindow : Window
 
     private async Task Exchange(string[][] request, bool render = true, bool hide = false, System.Text.Json.JsonElement? program = null)
     {
-        if ((busy && !render) || closing || connection is null)
+        if ((busy && !render) || closing || recording || connection is null)
             return;
         while (busy && !closing)
             await Task.Delay(12);
@@ -319,6 +328,8 @@ public partial class MainWindow : Window
                 var session = PairedCards();
                 var run = Card("Phiên chạy", session, 0);
                 run.Children.Add(Buttons(("start", "Bắt đầu"), ("pause", "Tạm ngưng"), ("stop", "Kết thúc")));
+                run.Children.Add(BlockButton("Ghi thao tác", StartRecordingAsync));
+                run.Children.Add(BlockButton("Dừng ghi · F10", StopRecordingAsync));
                 run.Children.Add(TourMenuButton());
                 run.Children.Add(BlockButton("Cài đặt nhanh theo từng bước", () =>
                 {

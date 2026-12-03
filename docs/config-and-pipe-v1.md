@@ -2,6 +2,25 @@
 
 ## Trạng thái triển khai
 
+### Ghi thao tác và trích xuất nhận diện
+
+1. Khóa HWND trong **Điều khiển**, dừng macro nếu đang chạy rồi bấm **Ghi thao tác**. Studio thu nhỏ và engine đưa cửa sổ đã khóa ra trước. Chờ một nhịp trước khi thao tác đầu tiên.
+2. Bộ ghi giữ tối đa ba khung hình trong RAM, thu thêm một khung mỗi 150 ms khi cửa sổ đích ở phía trước và nhìn thấy toàn bộ vùng client. Click và kéo dùng khung gần nhất trước lúc nhấn xuống. Phím ghi gồm Enter, Esc, Tab và phím mũi tên.
+3. Nhấn **F10** để xem timeline. Chọn khung hình, kéo khoanh vùng hoặc dùng **Tự động đề xuất vùng**. Khi gộp các bước liên tiếp có cùng loại và vị trí gần nhau, Studio giữ ảnh đầu và hiển thị số lần gộp.
+4. Chọn **Ảnh PNG**, **OCR** hoặc **Điểm ảnh RGB**. Ảnh PNG cùng tên được lưu thêm vào Variants. **Đọc thử OCR và tạo Regex** đề xuất biểu thức từ dòng đầu tiên đọc được. Với RGB, bấm một điểm để điền X/Y tương đối vùng và mã màu.
+5. **Tạo thành phần** thêm bước Set up hoặc cặp Transmit + Rule với Action Click. Vùng nhận diện và điểm bấm được lưu riêng. Khung kéo dùng điểm bắt đầu để xuất Click. Khung phím chỉ dùng xem và thử nhận diện. Luật mới được tạo ở trạng thái tắt để bạn kiểm tra điểm bấm. Bước **Bắt đầu trận** thay bước cũ sau khi xác nhận.
+
+Ảnh tạm nằm trong `Recordings/<sessionId>/` và được dọn khi đóng trình trích xuất bình thường. Nếu tiến trình bị tắt đột ngột, ảnh tạm có thể còn trong thư mục này. Chỉ ảnh được chọn nhập mới nằm trong `Resources`. Mỗi phiên ghi tối đa 120 thao tác hoặc 5 phút.
+
+| Gói | Hướng | Dữ liệu |
+| --- | --- | --- |
+| `CMD_START_RECORD`, `CMD_STOP_RECORD` | Studio → AHK | Object rỗng. Start trả ID phiên ghi, riêng với ID phiên pipe. |
+| `EVENT_RECORD_FRAME` | AHK → Studio | ID phiên ghi, chỉ số ảnh, đường dẫn tương đối, loại thao tác, tọa độ client, tên phím nếu có, thời gian và kích thước client. |
+| `EVENT_RECORD_STOPPED` | AHK → Studio | ID phiên ghi, số khung đã ghi và lý do dừng. |
+| `TEST_OCR_IMAGE` | Studio → AHK | ID phiên ghi, chỉ số ảnh và vùng. AHK trả các dòng OCR. |
+| `IMPORT_RECORD_FRAME` | Studio → AHK | Khung và vùng đã chọn, loại nhận diện, kiểu thành phần và giá trị. Studio lưu snapshot sau khi AHK tạo thành phần. |
+| `CMD_DISCARD_RECORD` | Studio → AHK | Dọn ảnh tạm của phiên đang xem. |
+
 ### Thiết lập nhanh và chạy ngầm
 
 **Điều khiển → Cài đặt nhanh theo từng bước** mở trang Luồng phòng. **Nạp mẫu chuẩn Wolvesville** tạo năm bước từ Play đến quay về phòng, dùng ảnh PNG kèm dự án và thêm các vùng mẫu còn thiếu. Các vùng đã vẽ, luật, nhóm và Transmit được giữ lại. **Chụp lần lượt** kiểm tra tên vùng và PNG của cấu hình đang bật. Sau khi lưu vùng, wizard mở bước kế tiếp. Dùng Esc rồi mở lại wizard nếu cần đưa game sang màn hình khác. Các mục đã lưu được bỏ qua khi kiểm tra lại.

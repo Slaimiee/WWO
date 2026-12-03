@@ -29,7 +29,7 @@
             this.steps.Push({label: IniRead(this.path, section, "Label", section),
                 file: IniRead(this.path, section, "File", ""),
                 stage: Max(1, Min(5, Integer(IniRead(this.path, section, "Stage", "1")))),
-                source: Max(1, Min(2, Integer(IniRead(this.path, section, "Source", "1")))),
+                source: Max(1, Min(3, Integer(IniRead(this.path, section, "Source", "1")))),
                 group: IniRead(this.path, section, "Group",
                     IniRead(this.path, section, "Enabled", "1") = "0" ? "Bước tạm tắt" : ""),
                 wait: Integer(IniRead(this.path, section, "Wait", "0")),
@@ -144,7 +144,7 @@
         panel.AddText("x211 y158", "Nhóm điều khiển")
         this.groupPick := panel.AddDropDownList("x211 y181 w176", [])
         panel.AddText("x30 y220", "Cách nhận diện")
-        this.source := panel.AddDropDownList("x30 y243 w234 Choose1", ["Ảnh PNG", "OCR khớp biểu thức"])
+        this.source := panel.AddDropDownList("x30 y243 w234 Choose1", ["Ảnh PNG", "OCR khớp biểu thức", "Điểm ảnh RGB"])
         this.source.OnEvent("Change", (*) => this.UpdateSource())
         this.wait := panel.AddCheckbox("x278 y246", "Chỉ chờ")
         panel.AddText("x30 y282", "Tên ảnh trong Resources")
@@ -211,13 +211,18 @@
             } else {
                 if !region || !pattern
                     throw Error("Bước OCR cần vùng và biểu thức.")
-                RegExMatch("", pattern)
+                if source = 3
+                    this.macro.rules.actions.tx.ParsePixel(pattern, &x, &y, &color, &tolerance)
+                else
+                    RegExMatch("", pattern)
             }
             if stage = 2 && wait
                 throw Error("Bước Bắt đầu trận cần một thao tác bấm.")
             group := this.groupPick.Value > 1 ? this.groupPick.Text : ""
             step := {label: label, stage: stage, source: source, group: group,
                 wait: wait, file: file, region: region, pattern: pattern}
+            if index && this.steps[index].HasOwnProp("clickRegion")
+                step.clickRegion := this.steps[index].clickRegion
             updated := this.steps.Clone()
             if index
                 updated[index] := step
@@ -315,6 +320,10 @@
         }
         if step.source = 1
             return this.macro.Find(hwnd, area, this.templates[index])
+        if step.source = 3 {
+            match := this.macro.rules.actions.tx.Matches({source:3, region:step.region, value:step.pattern}, hwnd, client, cache)
+            return match ? {x:client.x + match.x, y:client.y + match.y, w:1, h:1} : 0
+        }
         for line in this.macro.rules.ReadText(step.region, hwnd, client, cache).lines
             if RegExMatch(line, step.pattern)
                 return area

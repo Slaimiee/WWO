@@ -97,7 +97,7 @@
                 return Map("name", ["text", s.label, "Tên bước", "Ví dụ Xác nhận phòng"],
                     "stage", ["choice", s.stage, "Giai đoạn", s.stages],
                     "group", ["choice", s.groupPick, "Nhóm điều khiển", groups],
-                    "source", ["choice", s.source, "Cách nhận diện", ["Ảnh PNG", "OCR"]],
+                    "source", ["choice", s.source, "Cách nhận diện", ["Ảnh PNG", "OCR", "Điểm ảnh RGB"]],
                     "file", ["editable", s.file, "Ảnh trong Resources", m.ResourceFiles(true)],
                     "region", ["editable", s.region, "Vùng nhận diện", regions],
                     "pattern", ["text", s.pattern, "Biểu thức OCR", "Ví dụ i)^Join room$"],
@@ -496,8 +496,11 @@
         tasks := []
         seen := Map()
         for step in m.steps
-            if r.actions.IsEnabled(step.group)
+            if r.actions.IsEnabled(step.group) {
                 this.NeedCapture(tasks, seen, step.label, step.region, step.source = 1 ? step.file : "")
+                if step.HasOwnProp("clickRegion")
+                    this.NeedCapture(tasks, seen, step.label " — điểm bấm", step.clickRegion, "")
+            }
         for item in r.actions.tx.items
             if r.actions.IsEnabled(item.owner)
                 this.NeedCapture(tasks, seen, item.name, item.region, item.source = 1 ? item.value : "")

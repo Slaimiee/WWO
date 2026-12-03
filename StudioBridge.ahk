@@ -18,6 +18,7 @@ class StudioBridgeTransport {
         this.runId := ""
         this.signalStates := Map()
         this.diagnostics := Map()
+        this.recorder := WolvesvilleRecorder(this)
         this.lastPing := A_TickCount
         this.pingId := ""
         this.lastBeat := A_TickCount
@@ -152,7 +153,18 @@ class StudioBridgeTransport {
     }
 
     HandleMessage(kind, body) {
+        if this.recorder.active && kind != "CMD_STOP_RECORD"
+            throw Error("Dừng ghi bằng F10 trước khi thao tác trong Studio.")
         switch kind {
+            case "CMD_START_RECORD": return this.recorder.Start()
+            case "CMD_STOP_RECORD":
+                this.recorder.Stop()
+                return {type: "RECORD_STOPPED"}
+            case "CMD_DISCARD_RECORD":
+                this.recorder.Discard()
+                return {type: "RECORD_DISCARDED"}
+            case "TEST_OCR_IMAGE": return this.recorder.TestOcr(body)
+            case "IMPORT_RECORD_FRAME": return this.recorder.Import(body)
             case "TEST_BLOCK":
                 return this.ProbeBlock(body)
             case "READ_CONFIG":
@@ -220,6 +232,11 @@ class StudioBridgeTransport {
             default: throw Error("Loại gói Studio chưa được hỗ trợ: " kind)
         }
         return {type: "STATE", state: this.macro.state, runId: this.macro.state = "idle" ? WolvesvilleJson.Null : this.runId}
+    }
+
+    RecordEvent(type, body) {
+        this.sequence += 1
+        this.Queue(type, body, , this.sequence)
     }
 
     ProbeBlock(body) {

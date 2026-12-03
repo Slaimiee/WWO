@@ -355,10 +355,21 @@ internal sealed class PipeServerManager : IDisposable
                         result.TrySetResult(body.Clone());
                 }
                 break;
-            case "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or "EVENT_RECOGNITION_DIAGNOSTIC":
+            case "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or "EVENT_RECOGNITION_DIAGNOSTIC"
+                or "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED":
                 EventReceived?.Invoke(message.Clone());
                 break;
         }
+    }
+
+    public string RecordingPath(string relative) => Path.Combine(Path.GetDirectoryName(scenarioPath)!,
+        relative.Replace('/', Path.DirectorySeparatorChar));
+
+    public async Task<JsonElement> ImportRecordingAsync(object body, CancellationToken token)
+    {
+        var result = await SendAsync("IMPORT_RECORD_FRAME", body, token);
+        await SaveConfigAsync(token);
+        return result;
     }
 
     private async Task RunHeartbeatAsync()

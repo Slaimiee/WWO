@@ -1,0 +1,85 @@
+<Window x:Class="WolvesvilleStudio.RecordingExtractorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Trình trích xuất từ bản ghi" Width="1220" Height="740" MinWidth="850" MinHeight="520"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13"
+        Background="{StaticResource Canvas}">
+    <Grid Margin="16">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="210"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="285"/>
+        </Grid.ColumnDefinitions>
+        <DockPanel Margin="0,0,12,0">
+            <TextBlock DockPanel.Dock="Top" Text="Các bước đã ghi" FontWeight="Bold" Margin="0,0,0,8"/>
+            <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                <Button Content="Xóa bước" Click="DeleteSteps"/>
+                <Button Content="Gộp bước lặp" Click="MergeSteps"/>
+            </WrapPanel>
+            <ListBox x:Name="Timeline" SelectionMode="Extended" SelectionChanged="SelectFrame" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="4">
+                            <Image Source="{Binding Thumbnail}" Width="156" Height="82" Stretch="Uniform" HorizontalAlignment="Left"/>
+                            <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </DockPanel>
+        <DockPanel Grid.Column="1" Margin="0,0,12,0">
+            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                <Button Content="Tự động đề xuất vùng" Click="SuggestRegion"/>
+                <ComboBox x:Name="RegionPreset" Width="110" SelectedIndex="0">
+                    <ComboBoxItem Content="80 × 80"/>
+                    <ComboBoxItem Content="160 × 50"/>
+                </ComboBox>
+            </WrapPanel>
+            <TextBlock x:Name="CanvasStatus" DockPanel.Dock="Bottom" Foreground="{StaticResource Muted}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+            <Border Background="#171E2C" Padding="5" ClipToBounds="True">
+                <Viewbox Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Canvas x:Name="ImageCanvas" Background="Transparent" ClipToBounds="True"
+                            MouseLeftButtonDown="StartSelection" MouseMove="MoveSelection" MouseLeftButtonUp="EndSelection">
+                        <Image x:Name="FrameImage" Stretch="Fill" IsHitTestVisible="False"/>
+                        <Rectangle x:Name="Selection" Stroke="DeepSkyBlue" Fill="#3500BFFF" Visibility="Collapsed" IsHitTestVisible="False"/>
+                        <Line x:Name="DragMarker" Stroke="OrangeRed" Visibility="Collapsed" IsHitTestVisible="False"/>
+                        <Ellipse x:Name="ClickMarker" Fill="Red" Stroke="White" Visibility="Collapsed" IsHitTestVisible="False"/>
+                        <Ellipse x:Name="PixelMarker" Fill="LimeGreen" Stroke="White" Visibility="Collapsed" IsHitTestVisible="False"/>
+                    </Canvas>
+                </Viewbox>
+            </Border>
+        </DockPanel>
+        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="4,0,0,0">
+                <TextBlock Text="Trích xuất nhận diện" FontSize="17" FontWeight="Bold" Margin="0,0,0,12"/>
+                <TextBlock Text="Cách nhận diện"/>
+                <ComboBox x:Name="Recognition" SelectedIndex="0" SelectionChanged="RecognitionChanged">
+                    <ComboBoxItem Content="Ảnh PNG"/>
+                    <ComboBoxItem Content="Đọc chữ (OCR)"/>
+                    <ComboBoxItem Content="Điểm ảnh RGB"/>
+                </ComboBox>
+                <TextBlock Text="Tên vùng" Margin="0,10,0,3"/>
+                <TextBox x:Name="RegionName"/>
+                <TextBlock x:Name="ValueCaption" Text="Tên ảnh PNG" Margin="0,10,0,3"/>
+                <TextBox x:Name="RecognitionValue"/>
+                <Button x:Name="OcrButton" Content="Đọc thử OCR và tạo Regex" Click="TestOcr" Visibility="Collapsed" Margin="0,6,0,0"/>
+                <TextBlock Text="Tạo thành phần" Margin="0,14,0,3"/>
+                <ComboBox x:Name="Component" SelectedIndex="0" SelectionChanged="ComponentChanged">
+                    <ComboBoxItem Content="Bước Set up"/>
+                    <ComboBoxItem Content="Transmit + Rule + Action Click"/>
+                </ComboBox>
+                <ComboBox x:Name="Stage" SelectedIndex="0" Margin="0,6,0,0">
+                    <ComboBoxItem Content="Vào phòng"/>
+                    <ComboBoxItem Content="Bắt đầu trận"/>
+                    <ComboBoxItem Content="Sau trận"/>
+                </ComboBox>
+                <TextBlock Text="Tên bước hoặc luật" Margin="0,10,0,3"/>
+                <TextBox x:Name="ComponentName"/>
+                <CheckBox x:Name="OpenAfterCreate" Content="Mở Khối macro sau khi tạo" IsChecked="True" Margin="0,10,0,0"/>
+                <Button x:Name="CreateButton" Content="Tạo thành phần" Style="{StaticResource PrimaryButton}" Click="CreateComponent" Margin="0,12,0,4"/>
+                <TextBlock x:Name="Result" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                <Button Content="Mở Khối macro" Click="OpenWorkspace" Margin="0,14,0,0"/>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>
