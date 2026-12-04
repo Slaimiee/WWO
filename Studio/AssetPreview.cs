@@ -136,22 +136,8 @@ public partial class MainWindow
                 TextWrapping = TextWrapping.Wrap });
             if (allowDelete)
             {
-                var remove = BlockButton("× Xóa mẫu", async () =>
-                {
-                    if (busy || running || connection is null)
-                        return;
-                    try
-                    {
-                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                        await connection.SendAsync("DELETE_IMAGE_SAMPLE", new { file, number = sample.Number }, timeout.Token);
-                        await ShowPage("control");
-                        if (setInput.TryGetValue("file", out var selectFile))
-                            selectFile(file);
-                        ShowNotice($"Đã chuyển {label.ToLowerInvariant()} của {file} vào Thùng rác.");
-                    }
-                    catch (Exception ex) { ShowNotice(ex.Message, error: true); }
-                });
-                remove.IsEnabled = !running;
+                var remove = BlockButton("× Xóa mẫu", () => Exchange(
+                    [["deleteSample", file, sample.Number.ToString(CultureInfo.InvariantCulture)]]));
                 card.Children.Add(remove);
             }
             panel.Children.Add(card);

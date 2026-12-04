@@ -3,6 +3,10 @@
         if verb = "state"
             return this.State()
         if this.macro.IsBusy() && page != "control" {
+            if page = "setup" && (action = "copy" || action = "paste")
+                throw Error("Dừng macro hoặc đóng công cụ chụp trước khi nhân bản bước.")
+            if page = "library" && (action = "renameImage" || action = "renameRegion" || action = "deleteImage")
+                throw Error("Dừng macro hoặc đóng công cụ chụp trước khi sửa thư viện.")
             readOnly := (verb = "view" && page = "blocks")
                 || (verb = "do" && ((page = "blocks" && action = "editProgram")
                     || (page = "program" && (action = "back" || action = "inspect"))))
@@ -20,6 +24,16 @@
         }
         if verb != "do"
             throw Error("Lệnh Studio không hợp lệ.")
+        if page = "library" && (action = "renameImage" || action = "renameRegion" || action = "deleteImage") {
+            library := this.macro.library
+            if action = "renameImage"
+                library.RenameImage(fields["oldName"], fields["file"])
+            else if action = "renameRegion"
+                library.RenameRegion(fields["oldName"], fields["region"])
+            else
+                library.DeleteImage(fields["oldName"])
+            return this.View("control")
+        }
         if page = "blocks"
             return this.View(this.BlockAction(action, row, target))
         if page = "program"
@@ -83,9 +97,13 @@
                 groups := ["Không gán nhóm"]
                 for name in a.Names()
                     groups.Push(name)
+                signals := [""]
+                for item in t.items
+                    signals.Push(item.name)
                 return Map("name", ["text", s.label, "Tên bước", "Ví dụ Xác nhận phòng"],
                     "stage", ["choice", s.stage, "Giai đoạn", s.stages],
                     "group", ["choice", s.groupPick, "Nhóm điều khiển", groups],
+                    "stepReceive", ["editable", s.receive, "Nhận Transmit (tùy chọn)", signals],
                     "source", ["choice", s.source, "Cách nhận diện", ["Ảnh PNG", "OCR", "Điểm ảnh RGB"]],
                     "file", ["editable", s.file, "Ảnh trong Resources", m.ResourceFiles(true)],
                     "region", ["editable", s.region, "Vùng nhận diện", regions],
@@ -97,6 +115,7 @@
                     parents.Push(name)
                 return Map("name", ["text", a.name, "Tên nhóm", "Ví dụ Vote"],
                     "parent", ["choice", a.parent, "Nhóm cha", parents],
+                    "roomParent", ["choice", a.roomParent, "Luồng phòng cha", a.RoomParentChoices()],
                     "enabled", ["check", a.enabled, "Bật nhóm"],
                     "mode", ["choice", a.receiveMode, "Cách kết hợp Receive", a.receiveChoices],
                     "receive", ["checks", a.receive, "Tín hiệu cần nhận"],
@@ -166,9 +185,6 @@
             case "library/capture": l.Capture()
             case "library/draw": l.Draw()
             case "library/test": l.Test()
-            case "library/deleteImage":
-                l.images.Choose(row)
-                l.DeleteImage()
             case "library/deleteRegion":
                 l.regions.Choose(row)
                 l.DeleteArea()
@@ -184,6 +200,8 @@
                     s.Delete()
                 else
                     s.Move(action = "up" ? -1 : 1)
+            case "setup/copy": s.CopyStep(row)
+            case "setup/paste": return s.PasteStep(row)
             case "step/save":
                 s.Commit(s.editIndex)
                 return s.editor ? "step" : "setup"
@@ -544,7 +562,7 @@
         tasks := []
         seen := Map()
         for step in m.steps
-            if r.actions.IsEnabled(step.group) {
+            if step.stage != 6 && r.actions.IsEnabled(step.group) {
                 this.NeedCapture(tasks, seen, step.label, step.region, step.source = 1 ? step.file : "")
                 if step.HasOwnProp("clickRegion")
                     this.NeedCapture(tasks, seen, step.label " — điểm bấm", step.clickRegion, "")
@@ -747,9 +765,12 @@
             reply .= this.Record("stage", index, stage)
         for index, step in s.steps
             reply .= this.Record("blockStep", index, step.stage, step.label, step.group, step.source,
-                step.source = 1 ? step.file : step.pattern, step.region, step.wait, a.IsEnabled(step.group))
-        for index, group in a.groups
+                step.source = 1 ? step.file : step.pattern, step.region, step.wait, a.IsEnabled(step.group), s.ReceiveName(step))
+        for index, group in a.groups {
             reply .= this.Record("blockGroup", index, group.name, group.parent, group.enabled, group.receiveMode, group.receives*)
+            if stage := a.RoomStage(group)
+                reply .= this.Record("blockGroupRoom", index, stage)
+        }
         for index, item in a.tx.items
             reply .= this.Record("blockTransmit", index, item.name, item.owner, a.tx.modes[item.mode],
                 item.source, item.region, item.value, item.stop)

@@ -79,6 +79,7 @@
             "ifNumber",
             "ifText",
             "log",
+            "typeText",
             "action",
             "stop",
             "forever",
@@ -170,7 +171,8 @@
         "enabled": {"enum":[0,1]},
         "parent": {"type":"string","maxLength":120},
         "receives": {"type":"array","items":{"type":"string","minLength":1,"maxLength":120},"maxItems":200},
-        "receiveMode": {"type":"integer","minimum":1,"maximum":4}
+        "receiveMode": {"type":"integer","minimum":1,"maximum":4},
+        "roomStage": {"type":"integer","minimum":0,"maximum":5}
       }
     },
     "region": {
@@ -193,13 +195,14 @@
       "properties": {
         "label": {"type":"string","minLength":1,"maxLength":120},
         "file": {"type":"string","maxLength":240},
-        "stage": {"type":"integer","minimum":1,"maximum":5},
+        "stage": {"type":"integer","minimum":1,"maximum":6},
         "source": {"type":"integer","minimum":1,"maximum":3},
         "group": {"type":"string","maxLength":120},
         "wait": {"enum":[0,1]},
         "region": {"type":"string","maxLength":120},
         "pattern": {"type":"string","maxLength":65536},
-        "clickRegion": {"type":"string","maxLength":120}
+        "clickRegion": {"type":"string","maxLength":120},
+        "receive": {"type":"string","maxLength":120}
       }
     },
     "literal": {

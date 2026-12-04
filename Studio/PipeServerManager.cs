@@ -115,6 +115,11 @@ internal sealed class PipeServerManager : IDisposable
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var rows = request.Rows;
         var command = rows[0];
+        if (command is ["deleteSample", var file, var number])
+        {
+            await SendAsync("DELETE_IMAGE_SAMPLE", new { file, number = int.Parse(number, System.Globalization.CultureInfo.InvariantCulture) }, timeout.Token);
+            return await RequestViewAsync([["view", "control"]], timeout.Token);
+        }
         if (command[0] == "draft")
         {
             var validated = await SendAsync("VALIDATE_PROGRAM", new { program = request.Program!.Value }, timeout.Token);

@@ -11,14 +11,15 @@ using System.Windows.Media.Imaging;
 namespace WolvesvilleStudio;
 
 internal sealed record RecordedFrame(int FrameIndex, string ImagePath, string ActionType, string Key, int ClientX, int ClientY,
-    int EndX, int EndY, int TimestampMs, int ClientW, int ClientH)
+    int EndX, int EndY, int TimestampMs, int ClientW, int ClientH, string Text)
 {
     public static RecordedFrame Read(JsonElement body) => new(
         body.GetProperty("frameIndex").GetInt32(), body.GetProperty("imagePath").GetString()!,
         body.GetProperty("actionType").GetString()!, body.GetProperty("key").GetString()!,
         body.GetProperty("clientX").GetInt32(), body.GetProperty("clientY").GetInt32(),
         body.GetProperty("endX").GetInt32(), body.GetProperty("endY").GetInt32(), body.GetProperty("timestampMs").GetInt32(),
-        body.GetProperty("clientW").GetInt32(), body.GetProperty("clientH").GetInt32());
+        body.GetProperty("clientW").GetInt32(), body.GetProperty("clientH").GetInt32(),
+        body.TryGetProperty("text", out var text) ? text.GetString() ?? "" : "");
 }
 
 public partial class RecordingExtractorWindow : Window
@@ -26,7 +27,7 @@ public partial class RecordingExtractorWindow : Window
     private sealed record TimelineItem(RecordedFrame Frame, BitmapSource Thumbnail, int Count = 1)
     {
         public string Label => $"#{Frame.FrameIndex:000} · {Frame.TimestampMs / 1000.0:F2}s · "
-            + (Frame.ActionType == "key" ? Frame.Key : Frame.ActionType == "drag" ? "Kéo" : "Bấm")
+            + (Frame.Text.Length > 0 ? $"Nhập: {Frame.Text}" : Frame.ActionType == "key" ? Frame.Key : Frame.ActionType == "drag" ? "Kéo" : "Bấm")
             + (Count > 1 ? $" ×{Count}" : "");
     }
 
@@ -43,11 +44,19 @@ public partial class RecordingExtractorWindow : Window
 
     internal string? LastComponent { get; private set; }
 
-    internal RecordingExtractorWindow(PipeServerManager connection, string sessionId, IEnumerable<RecordedFrame> frames)
+    internal RecordingExtractorWindow(PipeServerManager connection, string sessionId, IEnumerable<RecordedFrame> frames,
+        IEnumerable<string> groups, IEnumerable<string> signals)
     {
         this.connection = connection;
         this.sessionId = sessionId;
         InitializeComponent();
+        StepGroup.ItemsSource = groups.ToArray();
+        StepGroup.SelectedIndex = 0;
+        RuleGroup.ItemsSource = StepGroup.Items.Count == 0 ? new[] { "Trích xuất (tạo nhóm mới)" } : StepGroup.ItemsSource;
+        RuleGroup.SelectedIndex = 0;
+        ExistingRuleSignal.ItemsSource = signals.ToArray();
+        ExistingRuleSignal.SelectedIndex = 0;
+        UpdateStepFields();
         Closing += (_, e) => e.Cancel = working;
         foreach (var entry in frames)
             entries.Add(new(entry, Load(entry, 156)));
@@ -139,7 +148,7 @@ public partial class RecordingExtractorWindow : Window
     }
 
     private static bool SameAction(RecordedFrame a, RecordedFrame b) =>
-        a.ActionType == b.ActionType && a.Key == b.Key && a.ClientW == b.ClientW && a.ClientH == b.ClientH
+        a.ActionType == b.ActionType && a.Key == b.Key && a.Text == b.Text && a.ClientW == b.ClientW && a.ClientH == b.ClientH
         && Math.Abs(a.ClientX - b.ClientX) <= 6 && Math.Abs(a.ClientY - b.ClientY) <= 6
         && Math.Abs(a.EndX - b.EndX) <= 6 && Math.Abs(a.EndY - b.EndY) <= 6;
 
@@ -251,8 +260,29 @@ public partial class RecordingExtractorWindow : Window
 
     private void ComponentChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (Stage is not null)
-            Stage.Visibility = Component.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (StepHint is not null && IsInitialized)
+            UpdateStepFields();
+    }
+
+    private void UpdateStepFields()
+    {
+        var groupStep = Component.SelectedIndex == 3;
+        var rule = Component.SelectedIndex == 2;
+        var trigger = RuleTrigger.SelectedIndex;
+        RuleOptions.Visibility = rule ? Visibility.Visible : Visibility.Collapsed;
+        RuleTextFields.Visibility = rule && RuleAction.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        RecognitionFields.Visibility = rule && trigger == 2 ? Visibility.Collapsed : Visibility.Visible;
+        SignalOptions.Visibility = trigger == 0 ? Visibility.Collapsed : Visibility.Visible;
+        NewRuleSignal.Visibility = trigger == 1 ? Visibility.Visible : Visibility.Collapsed;
+        ExistingRuleSignal.Visibility = trigger == 2 ? Visibility.Visible : Visibility.Collapsed;
+        var setup = Component.SelectedIndex == 0 || groupStep;
+        Stage.Visibility = groupStep || !setup ? Visibility.Collapsed : Visibility.Visible;
+        StepGroup.Visibility = groupStep ? Visibility.Visible : Visibility.Collapsed;
+        StepHint.Visibility = setup ? Visibility.Visible : Visibility.Collapsed;
+        StepHint.Text = groupStep && StepGroup.Items.Count == 0
+            ? "Chưa có nhóm. Tạo nhóm trong Thiết kế Kịch bản trước khi xuất bước nhóm."
+            : groupStep ? "Bước sẽ hiện trong nhóm đã chọn. Dùng Chạy thử nhóm để chạy các bước theo thứ tự."
+            : "Xác nhận về phòng và Dấu hiệu màn chính chỉ nhận diện, không bấm.";
     }
 
     private object RegionBody() => new { x = crop.X, y = crop.Y, width = crop.Width, height = crop.Height };
@@ -278,30 +308,67 @@ public partial class RecordingExtractorWindow : Window
 
     private async void CreateComponent(object sender, RoutedEventArgs e)
     {
-        if (frame is null || crop.Width == 0 || working)
+        if (frame is null || working)
             return;
-        var component = Component.SelectedIndex switch { 1 => "transmit", 2 => "rule", _ => "setup" };
-        if (frame.ActionType == "key" && component != "transmit")
+        var component = Component.SelectedIndex switch { 1 => "transmit", 2 => "rule", 3 => "groupStep", _ => "setup" };
+        var ruleTrigger = RuleTrigger.SelectedIndex switch { 1 => "new", 2 => "existing", _ => "direct" };
+        var existing = component == "rule" && ruleTrigger == "existing";
+        var ruleClick = RuleAction.SelectedIndex == 1;
+        var typeText = component == "rule" && RuleAction.SelectedIndex == 2;
+        if (typeText && string.IsNullOrWhiteSpace(RuleText.Text))
+        {
+            Result.Text = "Nhập nội dung cần gõ.";
+            return;
+        }
+        if (!existing && crop.Width == 0)
+        {
+            Result.Text = "Khoanh vùng nhận diện trên ảnh trước khi tạo.";
+            return;
+        }
+        if (existing && ExistingRuleSignal.SelectedItem is not string)
+        {
+            Result.Text = "Chọn tín hiệu có sẵn hoặc đổi cách kích hoạt luật.";
+            return;
+        }
+        var isStep = component is "setup" or "groupStep";
+        var stage = component == "groupStep" ? 6 : Stage.SelectedIndex + 1;
+        var group = StepGroup.SelectedItem as string ?? "";
+        if (component == "groupStep" && group.Length == 0)
+        {
+            Result.Text = "Chọn nhóm cho bước này.";
+            return;
+        }
+        if (frame.ActionType == "key" && (component == "rule" ? ruleClick : isStep && stage is not (4 or 5)))
         {
             Result.Text = "Khung phím dùng để xem nhận diện. Chọn khung bấm hoặc kéo để xuất thao tác Click.";
             return;
         }
         var open = OpenAfterCreate.IsChecked == true;
         var exported = false;
-        if (component == "setup" && Stage.SelectedIndex == 1 && MessageBox.Show(this,
-                "Dùng bản trích xuất cho bước Bắt đầu trận? Bước Bắt đầu trận hiện có sẽ được thay thế.",
-                "Bước Bắt đầu trận", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
-            return;
+        if (isStep && (stage is 2 or 4 or 5) && Stage.SelectedItem is ComboBoxItem { Content: string stageName })
+            if (MessageBox.Show(this, $"Tạo bước {stageName}? Nếu đã có bước ở giai đoạn này, Studio sẽ thay thế bước đó.",
+                stageName, MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+                return;
         await RunRequest(async token =>
         {
             var recognition = Recognition.SelectedIndex switch { 1 => "ocr", 2 => "pixel", _ => "image" };
+            if (!existing)
+                RegionName.Text = Regex.Replace(RegionName.Text.Trim(), @"[\t\p{Zs}]+", "-").ToLowerInvariant();
+            if (!existing && recognition == "image")
+            {
+                var file = Regex.Replace(RecognitionValue.Text.Trim(), @"[\t\p{Zs}]+", "-").ToLowerInvariant();
+                RecognitionValue.Text = file.Length > 0 && !file.Contains('.') ? file + ".png" : file;
+            }
             var reply = await connection.ImportRecordingAsync(new { sessionId, frameIndex = frame.FrameIndex,
                 region = RegionBody(), regionName = RegionName.Text.Trim(), recognition, value = RecognitionValue.Text.Trim(),
-                name = ComponentName.Text.Trim(), component, stage = Stage.SelectedIndex + 1 }, token);
+                name = ComponentName.Text.Trim(), component, stage,
+                group = component == "groupStep" ? group : component == "rule" && StepGroup.Items.Count > 0 ? RuleGroup.SelectedItem as string ?? "" : "",
+                ruleTrigger, ruleClick, ruleText = typeText ? RuleText.Text : "",
+                signalName = existing ? ExistingRuleSignal.SelectedItem as string ?? "" : NewRuleSignal.Text.Trim() }, token);
             LastComponent = component;
             exported = true;
             Result.Text = "Đã tạo " + reply.GetProperty("name").GetString()
-                + (component == "rule" ? ". Luật đang tắt để bạn kiểm tra điểm bấm." : ".");
+                + (component == "rule" ? ". Luật đang tắt để bạn kiểm tra cấu hình." : ".");
         });
         if (open && exported)
             Close();

@@ -157,7 +157,7 @@ class StudioBridgeTransport {
         if this.recorder.active && kind != "CMD_STOP_RECORD"
             throw Error("Dừng ghi bằng F10 trước khi thao tác trong Studio.")
         switch kind {
-            case "CMD_START_RECORD": return this.recorder.Start()
+            case "CMD_START_RECORD": return this.recorder.Start(body.Get("captureText", WolvesvilleJson.False) == WolvesvilleJson.True)
             case "CMD_STOP_RECORD":
                 this.recorder.Stop()
                 return {type: "RECORD_STOPPED"}
@@ -171,6 +171,9 @@ class StudioBridgeTransport {
                 for sample in this.macro.SamplePaths(body["file"])
                     if sample.number = body["number"] {
                         FileRecycle(sample.path)
+                        library := this.macro.library
+                        library.file.Value := body["file"]
+                        library.status.Text := "Đã chuyển " sample.label " của " body["file"] " vào Thùng rác."
                         return {type: "IMAGE_SAMPLE_DELETED"}
                     }
                 throw Error("Mẫu ảnh đã thay đổi. Hãy mở lại danh sách ảnh.")
@@ -254,31 +257,39 @@ class StudioBridgeTransport {
         if this.macro.IsBusy() || !this.manager.CheckBinding() || this.manager.hidden
             throw Error("Dừng macro và khóa cửa sổ để thử khối.")
         hwnd := this.manager.bound.hwnd
-        WinActivate(hwnd)
+        if this.macro.background
+            return this.ProbeActiveBlock(body, hwnd)
+        if body.Get("activate", WolvesvilleJson.True) == WolvesvilleJson.True
+            WinActivate(hwnd)
+        else if !WinActive(hwnd)
+            throw Error("Cửa sổ đã khóa không còn ở phía trước.")
         if !WinWaitActive(hwnd, , 2)
             throw Error("Không thể đưa cửa sổ đã khóa ra trước.")
+        return this.ProbeActiveBlock(body, hwnd)
+    }
+
+    ProbeActiveBlock(body, hwnd) {
         client := this.macro.ClientArea(hwnd)
         cache := Map()
         r := this.rules
         tx := r.actions.tx
         kind := body["kind"]
         if kind = "step" {
-            step := this.macro.steps[body["row"]]
-            tx.Prepare()
-            if step.source = 1 && !tx.templates.Has(step.file) {
-                samples := this.macro.LoadSamples(step.file)
-                if samples.Length
-                    tx.templates[step.file] := samples
+            index := body["row"]
+            step := this.macro.steps[index]
+            samples := step.source = 1 ? this.macro.LoadSamples(step.file) : []
+            if step.source = 1 && !samples.Length
+                throw Error("Chưa có ảnh " step.file ".")
+            area := this.macro.background ? client : this.macro.VisibleClient(hwnd)
+            found := area ? this.macro.setup.Find(index, hwnd, area, client, cache, samples) : 0
+            if found && body.Get("execute", WolvesvilleJson.False) == WolvesvilleJson.True {
+                if step.wait
+                    return {type: "TEST_RESULT", matched: WolvesvilleJson.True, message: "Đã khớp. Bước đang bật Chỉ chờ nên không bấm."}
+                if !this.macro.setup.ClickMatch(step, hwnd, client, found)
+                    throw Error("Đã khớp nhưng không bấm được. Kiểm tra cửa sổ và vùng bấm.")
+                return {type: "TEST_RESULT", matched: WolvesvilleJson.True, message: "Đã khớp và bấm một lần cho bước “" step.label "”."}
             }
-            if step.source = 1 && !step.region {
-                if !tx.templates.Has(step.file)
-                    throw Error("Chưa có ảnh " step.file ".")
-                area := this.macro.VisibleClient(hwnd)
-                hit := area ? this.macro.Find(hwnd, area, tx.templates[step.file]) : 0
-                match := hit ? tx.Position("", client, hit.x, hit.y, hit.w, hit.h) : false
-            } else
-                match := tx.Matches({source: step.source, region: step.region, value: step.source = 1 ? step.file : step.pattern},
-                    hwnd, client, cache)
+            match := found ? tx.Position(step.region, client, found.x, found.y, found.w, found.h) : false
         } else if kind = "transmit" {
             item := tx.items[body["row"]]
             tx.Prepare()
@@ -343,7 +354,7 @@ class StudioBridgeTransport {
                 for line in reading.lines
                     text .= (text = "" ? "" : " / ") line
         detail := match && match.HasOwnProp("type") ? WolvesvilleJson.Dump(match) : ""
-        return {type: "TEST_RESULT", message: (match ? "Đã khớp." : "Chưa khớp.")
+        return {type: "TEST_RESULT", matched: match ? WolvesvilleJson.True : WolvesvilleJson.False, message: (match ? "Đã khớp." : "Chưa khớp.")
             (detail ? " " detail : "") (text ? " OCR đọc: " SubStr(text, 1, 600) : "")}
     }
 

@@ -8,9 +8,12 @@ class WolvesvilleRecorder {
         this.pending := []
         this.captureTimer := ObjBindMethod(this, "Snapshot")
         this.writeTimer := ObjBindMethod(this, "WriteNext")
+        this.textTimer := ObjBindMethod(this, "FlushText")
+        this.textRun := 0
+        this.input := 0
     }
 
-    Start() {
+    Start(captureText := false) {
         if this.active || this.macro.IsBusy() || !this.macro.manager.CheckBinding() || this.macro.manager.hidden
             throw Error("Dừng macro, khóa và hiện cửa sổ đích trước khi ghi.")
         this.Discard()
@@ -26,6 +29,11 @@ class WolvesvilleRecorder {
         this.active := true
         this.Snapshot()
         SetTimer(this.captureTimer, 150)
+        if captureText {
+            this.input := InputHook("V L0")
+            this.input.OnChar := ObjBindMethod(this, "Character")
+            this.input.Start()
+        }
         return {type: "RECORD_STARTED", sessionId: this.id}
     }
 
@@ -92,6 +100,7 @@ class WolvesvilleRecorder {
 
     MouseDown() {
         Critical()
+        this.FlushText()
         this.down := 0
         if (point := this.Point()) && (frame := this.Before(point))
             this.down := {point: point, frame: frame, time: A_TickCount}
@@ -113,6 +122,7 @@ class WolvesvilleRecorder {
 
     Key(name) {
         Critical()
+        this.FlushText()
         if !this.active || !WinActive(this.hwnd) || !this.ring.Length
             return
         client := this.macro.ClientArea(this.hwnd)
@@ -121,14 +131,52 @@ class WolvesvilleRecorder {
             this.Add(frame, "key", point, point, A_TickCount, name)
     }
 
-    Add(frame, kind, first, last, time, key := "") {
+    Character(hook, characters) {
+        Critical()
+        if !this.active || hook != this.input || !WinActive(this.hwnd)
+            return
+        thread := DllCall("GetWindowThreadProcessId", "Ptr", this.hwnd, "Ptr", 0, "UInt")
+        info := Buffer(8 + 6 * A_PtrSize + 16, 0) ; GUITHREADINFO
+        NumPut("UInt", info.Size, info)
+        if !DllCall("GetGUIThreadInfo", "UInt", thread, "Ptr", info, "Int")
+            return
+        focus := NumGet(info, 8 + A_PtrSize, "Ptr")
+        if !focus || DllCall("GetAncestor", "Ptr", focus, "UInt", 2, "Ptr") != this.hwnd
+            return
+        if InStr(WinGetClass(focus), "Edit") && (WinGetStyle(focus) & 0x20) ; ES_PASSWORD
+            return
+        characters := RegExReplace(characters, "[\x00-\x1F\x7F]")
+        if characters = ""
+            return
+        if this.textRun && (focus != this.textRun.focus || StrLen(this.textRun.text) + StrLen(characters) > 256)
+            this.FlushText()
+        if !this.textRun {
+            point := {x:-1, y:-1, client:this.macro.ClientArea(this.hwnd)}
+            if !(frame := this.Before(point))
+                return
+            this.textRun := {frame:frame, point:point, focus:focus, time:A_TickCount, text:""}
+        }
+        this.textRun.text .= characters
+        SetTimer(this.textTimer, -450)
+    }
+
+    FlushText(*) {
+        Critical()
+        SetTimer(this.textTimer, 0)
+        run := this.textRun
+        this.textRun := 0
+        if run
+            this.Add(run.frame, "key", run.point, run.point, run.time, "", run.text)
+    }
+
+    Add(frame, kind, first, last, time, key := "", typedText := "") {
         if this.frames.Length + this.pending.Length >= 120
             return
         if this.pending.Length >= 3 {
             this.Stop("limit")
             return
         }
-        this.pending.Push({frame: frame, kind: kind, first: first, last: last, time: time, key: key})
+        this.pending.Push({frame: frame, kind: kind, first: first, last: last, time: time, key: key, text: typedText})
         SetTimer(this.writeTimer, -10)
     }
 
@@ -146,6 +194,8 @@ class WolvesvilleRecorder {
             data := {sessionId: this.id, frameIndex: index, imagePath: relative, actionType: item.kind, key: item.key,
                 clientX: item.first.x, clientY: item.first.y, endX: item.last.x, endY: item.last.y,
                 timestampMs: item.time - this.started, clientW: client.w, clientH: client.h}
+            if item.text != ""
+                data.text := item.text
             this.frames.Push(data)
             this.bridge.RecordEvent("EVENT_RECORD_FRAME", data)
         } catch {
@@ -163,6 +213,11 @@ class WolvesvilleRecorder {
         if !this.active
             return
         this.active := false
+        if this.input {
+            this.input.Stop()
+            this.input := 0
+        }
+        this.FlushText()
         SetTimer(this.captureTimer, 0)
         SetTimer(this.writeTimer, 0)
         this.ring := []
@@ -216,32 +271,57 @@ class WolvesvilleRecorder {
     Import(body) {
         if this.macro.IsBusy()
             throw Error("Dừng macro trước khi xuất kịch bản.")
-        image := this.Crop(body, &frame, &rect)
         component := body["component"]
+        trigger := component = "rule" ? body.Get("ruleTrigger", "new") : "direct"
+        if !RegExMatch(trigger, "^(direct|new|existing)$")
+            throw Error("Cách kích hoạt luật không hợp lệ.")
+        usesCrop := trigger != "existing"
+        if usesCrop
+            image := this.Crop(body, &frame, &rect)
+        else
+            frame := this.Frame(body)
         recognition := body["recognition"]
-        region := body["regionName"]
+        region := StrLower(RegExReplace(Trim(body["regionName"]), "\h+", "-"))
         name := Trim(body["name"])
         r := this.macro.rules
-        if !RegExMatch(region, "^[a-z][a-z0-9_-]{0,39}$") || r.regions.Has(region)
-            throw Error("Tên vùng đã dùng hoặc không hợp lệ. Chọn tên mới.")
+        if usesCrop && !RegExMatch(region, "^[a-z][a-z0-9_-]{0,39}\z")
+            throw Error("Tên vùng cần bắt đầu bằng chữ cái, dùng tối đa 40 ký tự gồm chữ không dấu, số, dấu - hoặc _.")
+        if usesCrop && r.regions.Has(region)
+            throw Error("Đã có vùng “" region "”. Chọn tên vùng khác.")
         if !name || StrLen(name) > 80 || InStr(name, "|")
             throw Error("Tên thành phần không hợp lệ.")
-        if !RegExMatch(component, "^(setup|rule|transmit)$") || !RegExMatch(recognition, "^(image|ocr|pixel)$")
+        if !RegExMatch(component, "^(setup|groupStep|rule|transmit)$") || !RegExMatch(recognition, "^(image|ocr|pixel)$")
             throw Error("Loại xuất hoặc nhận diện không hợp lệ.")
         if component = "transmit" && (r.IsSignal(name) || r.actions.tx.items.Length >= 200)
             throw Error("Tên tín hiệu đã dùng hoặc đã đạt giới hạn số tín hiệu.")
+        signal := Trim(body.Get("signalName", ""))
+        ruleText := component = "rule" ? body.Get("ruleText", "") : ""
+        if Type(ruleText) != "String" || (ruleText != "" && (Trim(ruleText) = "" || StrLen(ruleText) > 1000 || RegExMatch(ruleText, "[\x00-\x1f\x7f]")))
+            throw Error("Nội dung cần nhập phải nằm trên một dòng, tối đa 1000 ký tự.")
         if component = "rule" {
-            if r.IsSignal(name) || r.IsSignal(name " · nhận diện") || r.rules.Length >= 100 || r.actions.tx.items.Length >= 200
+            if r.IsSignal(name) || r.rules.Length >= 100
                 throw Error("Tên đã dùng hoặc đã đạt giới hạn cấu hình.")
             for rule in r.rules
                 if rule.name = name
                     throw Error("Tên luật đã dùng.")
+            if trigger = "new" {
+                if !signal
+                    signal := name " · nhận diện"
+                if StrLen(signal) > 120 || InStr(signal, "|") || signal = name || r.IsSignal(signal) || r.actions.tx.items.Length >= 200
+                    throw Error("Tên tín hiệu mới không hợp lệ, đã được dùng hoặc đã đạt giới hạn tín hiệu.")
+            } else if trigger = "existing" && !r.actions.tx.Has(signal)
+                throw Error("Chọn một Transmit còn tồn tại.")
         }
         source := recognition = "image" ? 1 : recognition = "ocr" ? 2 : 3
         value := body["value"]
-        if source = 1 {
-            if !RegExMatch(value, "i)^[a-z0-9_-]+\.png$")
-                throw Error("Nhập tên ảnh .png hợp lệ.")
+        if !usesCrop {
+            value := ""
+        } else if source = 1 {
+            value := StrLower(RegExReplace(Trim(value), "\h+", "-"))
+            if value && !InStr(value, ".")
+                value .= ".png"
+            if !RegExMatch(value, "^[a-z0-9_-]+\.png\z")
+                throw Error("Tên ảnh PNG chỉ dùng chữ không dấu, số, dấu - hoặc _. Có thể bỏ đuôi .png.")
         } else if source = 2 {
             if !value || StrLen(value) > 4000
                 throw Error("Nhập biểu thức OCR.")
@@ -252,31 +332,67 @@ class WolvesvilleRecorder {
                 throw Error("Điểm ảnh nằm ngoài vùng nhận diện.")
         }
         stage := body.Get("stage", 1)
-        if component = "setup" && (Type(stage) != "Integer" || stage < 1 || stage > 3 || this.macro.steps.Length >= 100)
-            throw Error("Giai đoạn hoặc số lượng bước setup không hợp lệ.")
-        clickRegion := region "-click"
-        if component != "transmit" && (frame.actionType = "key" || r.regions.Has(clickRegion))
-            throw Error("Chọn khung có thao tác chuột và dùng tên vùng mới.")
-        if source = 1
-            this.macro.StoreSample(value, image)
-        r.regions[region] := rect
-        if component != "transmit"
-            r.regions[clickRegion] := {x:frame.clientX, y:frame.clientY, w:1, h:1, clientW:frame.clientW, clientH:frame.clientH}
-        if component = "setup" {
-            steps := this.macro.steps.Clone()
-            setup := {label:name, file:source = 1 ? value : "", stage:stage, source:source, group:"", wait:0,
-                region:region, pattern: source != 1 ? value : "", clickRegion:clickRegion}
-            if stage = 2 {
-                replaced := false
-                for index, step in steps
-                    if step.stage = 2 {
-                        steps[index] := setup
-                        replaced := true
+        if component = "groupStep"
+            stage := 6
+        isStep := component = "setup" || component = "groupStep"
+        group := ""
+        if component = "rule" && body.Get("group", "") {
+            groupIndex := r.actions.Find(body["group"])
+            if !groupIndex
+                throw Error("Nhóm đã chọn không còn tồn tại.")
+            group := r.actions.groups[groupIndex].name
+        }
+        replaceIndex := 0
+        if isStep {
+            if Type(stage) != "Integer" || stage < 1 || (component = "setup" && stage > 5)
+                throw Error("Giai đoạn Set up không hợp lệ.")
+            if component = "groupStep" {
+                groupIndex := r.actions.Find(body.Get("group", ""))
+                if !groupIndex
+                    throw Error("Chọn một nhóm còn tồn tại để tạo bước nhóm.")
+                group := r.actions.groups[groupIndex].name
+            }
+            if stage = 2 || stage = 4 || stage = 5
+                for index, step in this.macro.steps
+                    if step.stage = stage {
+                        replaceIndex := index
                         break
                     }
-                if !replaced
-                    steps.Push(setup)
-            } else
+            if !replaceIndex && this.macro.steps.Length >= 100
+                throw Error("Đã đạt giới hạn 100 bước Set up.")
+        }
+        needsClick := (component = "rule" && body.Get("ruleClick", WolvesvilleJson.True) == WolvesvilleJson.True)
+            || (isStep && (stage <= 3 || stage = 6))
+        if ruleText != "" && needsClick
+            throw Error("Chọn một hành động để tạo luật.")
+        if needsClick {
+            if frame.actionType = "key"
+                throw Error("Chọn khung có thao tác chuột để tạo điểm bấm.")
+            stem := usesCrop ? region : "rec-" SubStr(this.id, 1, 6) "-" frame.frameIndex
+            suffix := "-click"
+            clickRegion := SubStr(stem, 1, 40 - StrLen(suffix)) suffix
+            number := 1
+            while r.regions.Has(clickRegion) || clickRegion = region {
+                number += 1
+                suffix := "-click-" number
+                clickRegion := SubStr(stem, 1, 40 - StrLen(suffix)) suffix
+            }
+        }
+        if usesCrop && source = 1
+            this.macro.StoreSample(value, image)
+        if usesCrop
+            r.regions[region] := rect
+        if needsClick
+            r.regions[clickRegion] := {x:frame.clientX, y:frame.clientY, w:1, h:1, clientW:frame.clientW, clientH:frame.clientH}
+        if isStep {
+            steps := this.macro.steps.Clone()
+            setup := {label:name, file:source = 1 ? value : "", stage:stage, source:source, group:group, wait:needsClick ? 0 : 1,
+                region:region, pattern: source != 1 ? value : ""}
+            if needsClick
+                setup.clickRegion := clickRegion
+            if replaceIndex
+                steps[replaceIndex] := setup
+            else
                 steps.Push(setup)
             this.macro.setup.Save(steps)
             this.macro.setup.Refresh()
@@ -285,16 +401,21 @@ class WolvesvilleRecorder {
                 mode:1, stop:"", payloadExpression:""})
             r.actions.tx.Refresh()
         } else {
-            group := ""
             if !r.actions.groups.Length
                 r.actions.groups.Push({name:"Trích xuất", parent:"", enabled:1, receives:[], receiveMode:3})
-            group := r.actions.groups[1].name
-            signal := name " · nhận diện"
-            r.actions.tx.items.Push({name:signal, owner:"", source:source, region:region, value:value, mode:1,
-                stop:"", payloadExpression:""})
-            rule := {name:name, group:group, action:1, enabled:0, mode:1, target:clickRegion, after:"",
-                once:0, skill:0, opening:0, exclude:0, conditions:[{kind:7,region:"",value:signal,enabled:1,gate:""}],
-                program:[{kind:"action",depth:0,branch:0,a:"",b:"",c:"",x:24,y:22}]}
+            if !group
+                group := r.actions.Find("Trích xuất") ? "Trích xuất" : r.actions.groups[1].name
+            if trigger = "new"
+                r.actions.tx.items.Push({name:signal, owner:"", source:source, region:region, value:value, mode:1,
+                    stop:"", payloadExpression:""})
+            condition := trigger = "direct" ? {kind:source = 3 ? 10 : source = 2 ? 3 : 1, region:region,value:value,enabled:1,gate:""}
+                : {kind:7,region:"",value:signal,enabled:1,gate:""}
+            rule := {name:name, group:group, action:needsClick ? 1 : 4, enabled:0, mode:1, target:needsClick ? clickRegion : "", after:"",
+                once:0, skill:0, opening:0, exclude:0, conditions:[condition]}
+            if needsClick
+                rule.program := [{kind:"action",depth:0,branch:0,a:"",b:"",c:"",x:24,y:22}]
+            else if ruleText != ""
+                rule.program := [{kind:"typeText",depth:0,branch:0,a:"@t" StrLen(ruleText) ":" ruleText,b:"",c:"",x:24,y:22}]
             r.programs.EnsureIds(rule)
             r.rules.Push(rule)
             r.Refresh()

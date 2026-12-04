@@ -11,7 +11,7 @@ public partial class MainWindow
     private string? recordingId;
     private readonly List<RecordedFrame> recordingFrames = [];
 
-    private async Task StartRecordingAsync()
+    private async Task StartRecordingAsync(bool captureText)
     {
         if (connection is null || busy || recording || running || reviewingRecording)
             return;
@@ -25,7 +25,7 @@ public partial class MainWindow
             CloseHelpCard();
             WindowState = WindowState.Minimized;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            var started = await connection.SendAsync("CMD_START_RECORD", new { }, timeout.Token);
+            var started = await connection.SendAsync("CMD_START_RECORD", new { captureText }, timeout.Token);
             if (recording)
                 recordingId = started.GetProperty("sessionId").GetString();
         }
@@ -88,14 +88,18 @@ public partial class MainWindow
             }
 
             reviewingRecording = true;
-            var extractor = new RecordingExtractorWindow(transport, sessionId, recordingFrames) { Owner = this };
+            var view = await transport.RequestAsync(new ScenarioAdapter.Request([["view", "blocks"]]));
+            var groups = view.Where(row => row[0] == "blockGroup").Select(row => row[2]);
+            var signals = view.Where(row => row[0] == "blockTransmit").Select(row => row[2]);
+            var extractor = new RecordingExtractorWindow(transport, sessionId, recordingFrames, groups, signals) { Owner = this };
             extractor.ShowDialog();
             if (extractor.LastComponent is { } component)
             {
-                blockSection = component switch { "rule" => "rules", "transmit" => "groups", _ => "flow" };
+                blockSection = component switch { "rule" => "rules", "transmit" or "groupStep" => "groups", _ => "flow" };
                 await ShowPage("blocks");
-                ShowNotice(component == "rule" ? "Đã tạo Transmit và luật. Luật đang tắt để bạn kiểm tra điểm bấm."
+                ShowNotice(component == "rule" ? "Đã tạo luật từ bản ghi. Mở luật để kiểm tra rồi bật khi sẵn sàng."
                     : component == "transmit" ? "Đã tạo tín hiệu nhận diện từ bản ghi."
+                    : component == "groupStep" ? "Đã thêm bước từ bản ghi vào nhóm đã chọn."
                     : "Đã thêm bước từ bản ghi vào Luồng phòng.");
             }
             if (notice.Length > 0)

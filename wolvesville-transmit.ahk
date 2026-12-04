@@ -176,13 +176,13 @@
             return hit ? this.Position(item.region, client, hit.1, hit.2, hit.3, hit.4) : false
         }
         if item.source = 3
-            return this.MatchPixel(item, hwnd, client, area)
+            return this.MatchPixel(item, hwnd, client, area, cache)
         if !this.macro.background && !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
             return false
         if item.source = 1 {
             if !this.templates.Has(item.value)
                 throw Error("Chưa có " item.value ".")
-            hit := this.macro.Find(hwnd, area, this.templates[item.value])
+            hit := this.macro.Find(hwnd, area, this.templates[item.value], cache)
             return hit ? this.Position(item.region, client, hit.x, hit.y, hit.w, hit.h) : false
         }
         for line in this.actions.rules.ReadText(item.region, hwnd, client, cache).lines
@@ -199,9 +199,7 @@
     }
 
     FindBound(hwnd, area, pattern) {
-        backend := this.FindTextBackend()
-        if !backend || !HasMethod(backend, "Find") || !HasMethod(backend, "BindWindow")
-            throw Error("Thiếu thư viện Lib\FindText.ahk tương thích FindText.Find / BindWindow.")
+        backend := this.RequireFindText()
         backend.BindWindow(hwnd, 2)
         try {
             x := y := 0
@@ -209,6 +207,17 @@
                 0, 0, pattern, 1, 0)
             return hits ? hits[1] : 0
         } finally backend.BindWindow(0)
+    }
+
+    RequireFindText() {
+        if !(backend := this.BoundFindText())
+            throw Error("Mẫu FindText cần Lib\FindText.ahk tương thích với AutoHotkey v2 (Find và BindWindow).")
+        return backend
+    }
+
+    BoundFindText() {
+        backend := this.FindTextBackend()
+        return backend && HasMethod(backend, "Find") && HasMethod(backend, "BindWindow") ? backend : 0
     }
 
     Position(region, client, x, y, w, h) {
@@ -222,20 +231,20 @@
     }
 
     FindTextBackend() {
-        name := "FindText"
-        try return %name%
-        catch UnsetError
-            return 0
+        return IsSet(FindText) ? FindText : 0
     }
 
-    MatchPixel(item, hwnd, client, area) {
+    MatchPixel(item, hwnd, client, area, cache) {
         this.ParsePixel(item.value, &dx, &dy, &color, &tolerance)
         if area.HasOwnProp("sx")
             dx := Round(dx * area.sx), dy := Round(dy * area.sy)
         if dx >= area.w || dy >= area.h
             throw Error("Điểm ảnh nằm ngoài vùng nhận diện.")
         x := area.x + dx, y := area.y + dy
-        if (!this.macro.HasOwnProp("background") || !this.macro.background) && this.macro.OwnsArea(hwnd, x, y, 1, 1) {
+        if this.macro.background {
+            frame := this.macro.BackgroundFrame(hwnd, client, cache)
+            actual := frame.ColorAt(x - client.x, y - client.y)
+        } else if this.macro.OwnsArea(hwnd, x, y, 1, 1) {
             actual := Integer(PixelGetColor(x, y))
         } else if this.CanScanBackground(item) {
             backend := this.FindTextBackend()

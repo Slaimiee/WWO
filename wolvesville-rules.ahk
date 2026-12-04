@@ -404,6 +404,9 @@
     }
 
     HasDependent(name) {
+        for step in this.macro.steps
+            if this.macro.setup.ReceiveName(step) = name
+                return true
         for rule in this.rules {
             if rule.after = name
                 return true
@@ -825,9 +828,9 @@
 
     PerformAction(rule, action, payload, hwnd, client) {
         area := this.ScreenArea(action.slot, client)
-        if !area || A_TickCount >= action.deadline || GetKeyState("LButton", "P")
+        if !area || A_TickCount >= action.deadline
             || (rule.opening && A_TickCount >= this.roundStarted + 10000)
-            || (!this.macro.background && (!WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)))
+            || (!this.macro.background && (GetKeyState("LButton", "P") || !WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)))
             return false
         if this.macro.background && payload
             throw Error("Chế độ ngầm hỗ trợ bấm ô. Gửi chat cần chạy ở cửa sổ phía trước.")
@@ -851,9 +854,9 @@
         if this.macro.background && mode = "swipe"
             throw Error("Swipe cần chế độ cửa sổ phía trước.")
         area := this.ScreenArea(action.slot, client)
-        if !area || A_TickCount >= action.deadline || GetKeyState("LButton", "P")
+        if !area || A_TickCount >= action.deadline
             || (rule.opening && (!this.roundStarted || A_TickCount >= this.roundStarted + 10000))
-            || (!this.macro.background && (!WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)))
+            || (!this.macro.background && (GetKeyState("LButton", "P") || !WinActive(hwnd) || !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)))
             return false
         points := last ? [first, last] : [first]
         for point in points {
@@ -1058,7 +1061,7 @@
         Loop 17 {
             count := A_Index - 1
             file := "vote-" count ".png"
-            if this.images.Has(file) && this.macro.Find(hwnd, area, this.images[file]) {
+            if this.images.Has(file) && this.macro.Find(hwnd, area, this.images[file], cache) {
                 if match >= 0
                     return -2
                 match := count
@@ -1080,7 +1083,7 @@
         if this.IsImageCondition(condition.kind) {
             if !this.images.Has(condition.value)
                 throw Error("Chưa có Resources\" condition.value ".")
-            return this.macro.Find(hwnd, area, this.images[condition.value]) ? result : 0
+            return this.macro.Find(hwnd, area, this.images[condition.value], cache) ? result : 0
         }
         text := this.ReadText(name, hwnd, client, cache)
         switch condition.kind {
@@ -1126,9 +1129,8 @@
                 this.ocr := WolvesvilleOCR()
             observed := A_TickCount
             if this.macro.background {
-                if !cache.Has("backgroundFrame")
-                    cache["backgroundFrame"] := ScreenBitmap.Copy(client.w, client.h, 0, 0, 0, 0, 0, hwnd)
-                image := ScreenBitmap.Copy(area.w, area.h, area.x - client.x, area.y - client.y, cache["backgroundFrame"].handle)
+                frame := this.macro.BackgroundFrame(hwnd, client, cache)
+                image := ScreenBitmap.Copy(area.w, area.h, area.x - client.x, area.y - client.y, frame.handle)
             } else
                 image := ScreenBitmap.Copy(area.w, area.h, area.x, area.y)
             cache[key] := {lines: this.ocr.Read(image), observed: observed}

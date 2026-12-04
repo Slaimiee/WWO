@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, ListView> lists = new();
     private readonly Dictionary<string, Button> controls = new();
     private readonly Dictionary<string, Button> navigation = new();
+    private ComboBox? receiveModePicker;
     private PipeServerManager? connection;
     private List<string[]> records = [];
     private string page = "control";
@@ -165,10 +166,20 @@ public partial class MainWindow : Window
     private Task Command(string action, string? list = null, int? row = null, bool hide = false)
     {
         var index = row ?? (list is not null ? lists[list].SelectedIndex + 1 : 0);
-        var destination = page == "control" && (action is "capture" or "draw" or "test" or "deleteImage" or "deleteRegion")
+        var destination = page == "control" && (action is "capture" or "draw" or "test" or "deleteImage" or "deleteRegion" or "renameImage" or "renameRegion")
             ? "library" : page;
         List<string[]> request = [["do", destination, action, index.ToString(CultureInfo.InvariantCulture)]];
         request.AddRange(inputs.Select(pair => new[] { pair.Key, pair.Value() }));
+        if (action is "deleteImage" or "renameImage" or "renameRegion")
+        {
+            if (list is null || lists[list].SelectedItem is not TableRow selected)
+            {
+                ShowNotice(action == "deleteImage" ? "Chọn ảnh trong danh sách trước khi xóa."
+                    : "Chọn mục trong danh sách, sửa tên bên dưới rồi bấm Đổi tên.", error: true);
+                return Task.CompletedTask;
+            }
+            request.Add(["oldName", selected.Key]);
+        }
         if (hide || action is "start" or "pause" or "restore" or "offscreen" or "bottom")
             connection?.GrantForeground();
         return Exchange(request.ToArray(), hide: hide);
@@ -205,7 +216,11 @@ public partial class MainWindow : Window
             }
             var state = response.FirstOrDefault(row => row[0] == "state");
             if (state is not null)
+            {
                 UpdateState(state);
+                if (request[0] is ["deleteSample", ..] or ["do", "library", "deleteImage" or "deleteRegion" or "renameImage" or "renameRegion", ..])
+                    ShowNotice(state[14]);
+            }
         }
         catch (Exception ex)
         {
@@ -336,6 +351,7 @@ public partial class MainWindow : Window
         ShowNotice(page is "rules" or "control" ? "" : header[2]);
         ContentPane.Children.Clear();
         inputs.Clear();
+        receiveModePicker = null;
         setInput.Clear();
         lists.Clear();
         controls.Clear();
@@ -362,7 +378,9 @@ public partial class MainWindow : Window
                 target.Children.Add(boundStatus);
                 var session = PairedCards();
                 var run = Card("Ghi thao tác", session, 0);
-                run.Children.Add(BlockButton("Ghi thao tác", StartRecordingAsync));
+                var recordText = new CheckBox { Content = "Ghi cả ký tự nhập trong cửa sổ đã khóa", Margin = new Thickness(0, 4, 0, 8) };
+                run.Children.Add(recordText);
+                run.Children.Add(BlockButton("Ghi thao tác", () => StartRecordingAsync(recordText.IsChecked == true)));
                 run.Children.Add(BlockButton("Dừng ghi · F10", StopRecordingAsync));
                 run.Children.Add(TourMenuButton());
                 run.Children.Add(BlockButton("Cài đặt nhanh theo từng bước", () =>
@@ -381,34 +399,37 @@ public partial class MainWindow : Window
                 var imageField = Field("file");
                 images.Children.Add(imageField);
                 images.Children.Add(AssetGallery(imageField));
-                images.Children.Add(Buttons(("capture", "Chụp thêm mẫu"), ("test", "Quét thử")));
+                images.Children.Add(Buttons(("capture", "Chụp thêm mẫu"), ("test", "Quét thử"), ("renameImage", "Đổi tên ảnh"), ("deleteImage", "Xóa ảnh")));
+                GiveHelp(controls["deleteImage"], "Xóa ảnh", "Chuyển ảnh PNG và mọi biến thể của ảnh đã chọn vào Thùng rác.", "");
                 var captureHint = Caption();
-                captureHint.Text = "Giữ cùng tên ảnh để chụp thêm biến thể. Quét thử báo mẫu khớp.";
+                captureHint.Text = "Để đổi tên, chọn ảnh hoặc vùng trong danh sách, sửa tên bên dưới rồi bấm Đổi tên.";
                 captureHint.TextWrapping = TextWrapping.Wrap;
                 images.Children.Add(captureHint);
                 var areas = Card("Vùng đã vẽ", assets, 2);
                 areas.Children.Add(Table("regions", 232, fill: "region"));
                 areas.Children.Add(Field("region"));
-                areas.Children.Add(Buttons(("draw", "Vẽ vùng"), ("deleteRegion", "Xóa vùng")));
+                areas.Children.Add(Buttons(("draw", "Vẽ vùng"), ("renameRegion", "Đổi tên vùng"), ("deleteRegion", "Xóa vùng")));
                 break;
             case "setup":
                 RenderBlocks(withInspector: true);
                 var steps = Card("Bước ngoài trận");
                 steps.Children.Add(Table("steps", 298, "edit"));
+                steps.Children.Add(EmptyBlocks("Ctrl+C sao chép bước đang chọn · Ctrl+V tạo bản sao"));
                 steps.Children.Add(Buttons(("new", "+ Bước"), ("edit", "Sửa bước"), ("delete", "Xóa bước"), ("up", "Lên"), ("down", "Xuống")));
                 break;
             case "step":
                 RenderBlocks(withInspector: true);
-                FormCard("Thông tin bước", "name", "stage", "group", "source", "file", "region", "pattern", "wait");
+                FormCard("Thông tin bước", "name", "stage", "group", "stepReceive", "source", "file", "region", "pattern", "wait");
                 inspectorHost!.Children.Add(Buttons(("save", "Lưu bước"), ("back", "Quay lại")));
                 break;
             case "groups":
                 RenderBlocks(withInspector: true);
                 var groups = Card("Nhóm và nhóm con");
                 groups.Children.Add(Table("groups", 172, choose: true));
-                var group = FormCard("Nhóm đang chỉnh sửa", "name", "parent", "enabled", "mode", "receive");
+                var group = FormCard("Nhóm đang chỉnh sửa", "name", "parent", "roomParent", "enabled", "mode", "receive");
                 group.Children.Add(TourMenuButton());
                 group.Children.Add(Buttons(("new", "+ Nhóm"), ("save", "Lưu nhóm"), ("delete", "Xóa nhóm"), ("transmit", "Quản lý Transmit")));
+                GiveHelp(controls["delete"], "Xóa nhóm đang chọn", "Nhóm con, luật và bước được chuyển lên một cấp. Tín hiệu của nhóm trở thành tín hiệu độc lập.", "");
                 var scan = FormCard("Thiết lập quét", "interval", "tolerance", "background");
                 scan.Children.Add(Buttons(("settings", "Lưu thiết lập")));
                 break;
@@ -489,7 +510,14 @@ public partial class MainWindow : Window
                 connection?.GrantForeground();
                 return Exchange(ScenarioAdapter.WorkspaceCommand(picker, row, condition).Rows, render: false, hide: true);
             }));
-        tools.Children.Add(BlockButton("▶ Chạy thử khối", () => ProbeBlock(target[1], row, condition)));
+        var isStep = target[1] == "step";
+        tools.Children.Add(BlockButton(isStep ? "▶ Quét thử bước" : "▶ Chạy thử khối", () => ProbeBlock(target[1], row, condition)));
+        var canClick = isStep
+            ? records.Any(record => record[0] == "blockStep" && record[1] == target[2] && record[8] != "1")
+            : target[1] == "action" && records.Any(record => record[0] == "blockRule" && record[1] == target[2]
+                && record[5] == "Bấm ô" && record[9] == "0");
+        if (canClick)
+            tools.Children.Add(TestClickButton(target[1], row));
         inspectorHost.Children.Insert(1, tools);
     }
 
@@ -549,6 +577,7 @@ public partial class MainWindow : Window
         var help = id switch
         {
             "receive" => Concepts[1], "payload" => Concepts[2], "gate" => Concepts[3], "stage" => Concepts[6],
+            "roomParent" => new HelpNote(label, "Đặt nhóm dưới một giai đoạn trong Luồng phòng. Chọn một cấp cha cho mỗi nhóm.", "Chọn Vào phòng cho nhóm Tạo phòng."),
             "region" => new HelpNote(label, "Chỉ định vùng đã vẽ mà khối cần đọc.", "Chọn vùng phase để đọc tiêu đề pha."),
             "file" => new HelpNote(label, "Ghép khối với ảnh PNG trong Resources.", "Chọn start-game.png cho bước Start Game."),
             _ => new HelpNote(label, "Chỉnh giá trị dùng cho mục đang mở.", $"Chọn hoặc nhập {label.ToLowerInvariant()} rồi lưu mục này.")
@@ -569,6 +598,8 @@ public partial class MainWindow : Window
         {
             case "choice":
                 var choice = new ComboBox { ItemsSource = options, SelectedIndex = int.Parse(value, CultureInfo.InvariantCulture) - 1 };
+                if (page == "groups" && id == "mode")
+                    receiveModePicker = choice;
                 inputs[id] = () => (choice.SelectedIndex + 1).ToString(CultureInfo.InvariantCulture);
                 field.Children.Add(choice);
                 break;
@@ -581,6 +612,7 @@ public partial class MainWindow : Window
                 var editableHint = id switch
                 {
                     "file" => "Ví dụ abc.png", "region" => "Chọn vùng hoặc nhập tên", "gate" or "stop" => "Tên tín hiệu • tùy chọn",
+                    "stepReceive" => "Bỏ trống để chạy theo thứ tự",
                     _ => "Chọn giá trị hoặc nhập trực tiếp"
                 };
                 var editableFrame = WithCue(editable, editableHint, () => editable.Text, out var updateEditable);
@@ -591,14 +623,34 @@ public partial class MainWindow : Window
             case "checks":
                 var items = new StackPanel { Margin = new Thickness(10, 5, 8, 5) };
                 var checks = records.Where(row => row[0] == "check" && row[1] == id)
-                    .Select(row => new CheckBox { IsChecked = row[2] == "1", Content = row[3] }).ToArray();
+                    .Select(row => new CheckBox { IsChecked = row[2] == "1", Margin = new Thickness(0, 3, 0, 3),
+                        Content = new TextBlock { Text = row[3], TextWrapping = TextWrapping.Wrap } }).ToArray();
                 foreach (var item in checks)
                     items.Children.Add(item);
                 inputs[id] = () => string.Join(',', checks.Select((item, index) => (item, index))
                     .Where(pair => pair.item.IsChecked == true).Select(pair => pair.index + 1));
-                field.Children.Add(new Border { BorderBrush = Brush("Border"), BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(6), Child = new ScrollViewer { MaxHeight = 150,
-                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = items } });
+                var list = new Border { BorderBrush = Brush("Border"), BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6), Child = new ScrollViewer { MaxHeight = 180,
+                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = items } };
+                var hint = new TextBlock { Foreground = Brush("Muted"), TextWrapping = TextWrapping.Wrap };
+                field.Children.Add(hint);
+                field.Children.Add(list);
+                var mode = id == "receive" ? receiveModePicker : null;
+                void UpdateChecks()
+                {
+                    hint.Text = mode?.SelectedIndex switch
+                    {
+                        2 => "Always Active không yêu cầu tín hiệu. Chọn OR hoặc AND để chọn tín hiệu cần nhận.",
+                        3 => "None tắt nhận tín hiệu cho nhóm. Chọn OR hoặc AND để chọn tín hiệu cần nhận.",
+                        _ when checks.Length == 0 => "Chưa có tín hiệu. Tạo một Transmit trong Nhóm và tín hiệu rồi quay lại đây.",
+                        _ => ""
+                    };
+                    hint.Visibility = hint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                    list.Visibility = hint.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                }
+                if (mode is not null)
+                    mode.SelectionChanged += (_, _) => UpdateChecks();
+                UpdateChecks();
                 break;
             default:
                 var box = new TextBox { Text = value };
@@ -693,6 +745,18 @@ public partial class MainWindow : Window
         };
         list.KeyDown += async (_, e) =>
         {
+            if (id == "steps" && Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.C or Key.V)
+            {
+                e.Handled = true;
+                await Command(e.Key == Key.C ? "copy" : "paste", row: list.SelectedIndex + 1);
+                if (lists.TryGetValue("steps", out var refreshedList))
+                {
+                    if (refreshedList.SelectedItem is { } selected)
+                        refreshedList.ScrollIntoView(selected);
+                    refreshedList.Focus();
+                }
+                return;
+            }
             if (e.Key != Key.Enter || list.SelectedIndex < 0)
                 return;
             e.Handled = true;
@@ -733,8 +797,8 @@ public partial class MainWindow : Window
     private string? ButtonList(string action) => (page, action) switch
     {
         ("control", "bind") => "windows",
-        ("library" or "control", "deleteImage") => "images",
-        ("library" or "control", "deleteRegion") => "regions",
+        ("library" or "control", "deleteImage" or "renameImage") => "images",
+        ("library" or "control", "deleteRegion" or "renameRegion") => "regions",
         ("setup", "edit" or "delete" or "up" or "down") => "steps",
         ("rules", "edit" or "delete" or "up" or "down") => "rules",
         ("rule", "editCondition" or "deleteCondition") => "conditions",

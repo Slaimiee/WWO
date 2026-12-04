@@ -21,6 +21,7 @@ public partial class MainWindow
     private static readonly BlockColor Teal = MakeColor(0x175A50, 0xE9F7F1, 0x8FCFBD);
     private static readonly BlockColor Amber = MakeColor(0x794913, 0xFFF5E1, 0xE5C38A);
     private string blockSection = "flow";
+    private bool stopSequenceTest;
     private BlockOrder? draggedBlock;
     private readonly Dictionary<string, HashSet<string>> activeBlocks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Border> renderedBlocks = new(StringComparer.Ordinal);
@@ -248,8 +249,95 @@ public partial class MainWindow
         }
         if (probe is not null)
             AddProbeMenu(tile, () => ProbeBlock(probe, row, target),
-                probe == "action" ? () => ProbeBlock(probe, row, target, execute: true) : null);
+                probe is "action" or "step" ? () => ProbeBlock(probe, row, target, execute: true) : null, step: probe == "step");
         return tile;
+    }
+
+    private Button TestClickButton(string kind, int row)
+    {
+        var button = BlockButton(kind == "step" ? "▶ Bấm thử bước" : "▶ Bấm thử luật",
+            () => ProbeBlock(kind, row, execute: true));
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        button.ToolTip = "Bấm một lần trên cửa sổ đã khóa nếu nhận diện khớp. Cần dừng macro trước khi thử.";
+        return button;
+    }
+
+    private Button TestSequenceButton(string scope, IEnumerable<string[]> rows)
+    {
+        var steps = rows.OrderBy(row => IndexStage(row)).Select(row => (Index: Index(row), Name: row[3], Stage: row[2])).ToArray();
+        var label = "▶ Chạy thử " + scope;
+        var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(9, 4, 9, 4), MinHeight = 30, IsEnabled = steps.Length != 0,
+            ToolTip = "Thử lần lượt các bước Set up trên cửa sổ đã khóa. Chờ tối đa 12 giây cho mỗi bước." };
+        button.Click += async (_, _) =>
+        {
+            if (Equals(button.Content, "■ Dừng chạy thử"))
+            {
+                stopSequenceTest = true;
+                return;
+            }
+            if (busy || running || recording || reviewingRecording || connection is not { } worker)
+            {
+                ShowNotice("Dừng macro hoặc chờ thao tác hiện tại xong rồi thử lại.", error: true);
+                return;
+            }
+
+            busy = true;
+            stopSequenceTest = false;
+            button.Content = "■ Dừng chạy thử";
+            var current = "";
+            try
+            {
+                worker.GrantForeground();
+                var activate = true;
+                for (var i = 0; i < steps.Length && !stopSequenceTest && !closing; i++)
+                {
+                    var step = steps[i];
+                    current = step.Name;
+                    ShowNotice($"Chạy thử {i + 1}/{steps.Length} · {current}");
+                    var deadline = Environment.TickCount64 + 12000;
+                    var readyToClick = step.Stage != "2";
+                    var matched = false;
+                    while (!stopSequenceTest && !closing && Environment.TickCount64 < deadline)
+                    {
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                        var reply = await worker.SendAsync("TEST_BLOCK", new { kind = "step", row = step.Index,
+                            execute = readyToClick, activate }, timeout.Token);
+                        activate = false;
+                        matched = reply.GetProperty("matched").GetBoolean();
+                        if (matched && readyToClick)
+                            break;
+                        readyToClick = step.Stage != "2" || matched;
+                        matched = false;
+                        await Task.Delay(step.Stage == "2" && readyToClick ? 1500 : 400);
+                    }
+                    if (stopSequenceTest || closing)
+                        break;
+                    if (!matched)
+                    {
+                        ShowNotice($"Dừng ở bước {i + 1}/{steps.Length} · {current}. Chưa nhận diện được trong 12 giây.", error: true);
+                        return;
+                    }
+                    if (i + 1 < steps.Length)
+                        await Task.Delay(700);
+                }
+                if (!closing)
+                    ShowNotice(stopSequenceTest ? "Đã dừng chạy thử." : $"Đã chạy thử xong {steps.Length} bước.");
+            }
+            catch (Exception ex)
+            {
+                if (!closing)
+                    ShowNotice($"Dừng ở bước {current}. {ex.Message}", error: true);
+            }
+            finally
+            {
+                busy = false;
+                button.Content = label;
+            }
+        };
+        return button;
+
+        static int IndexStage(string[] row) => int.Parse(row[2], CultureInfo.InvariantCulture);
     }
 
     private Button TargetButton(Func<Task> action)
@@ -273,18 +361,18 @@ public partial class MainWindow
             Binding.DoNothing;
     }
 
-    private void AddProbeMenu(FrameworkElement tile, Func<Task> action, Func<Task>? execute = null)
+    private void AddProbeMenu(FrameworkElement tile, Func<Task> action, Func<Task>? execute = null, bool step = false)
     {
         var menu = new ContextMenu();
-        var item = new MenuItem { Header = "Chạy thử khối này" };
+        var item = new MenuItem { Header = step ? "▶ Quét thử bước" : "Chạy thử khối này" };
         item.Click += async (_, _) => await action();
         menu.Items.Add(item);
         if (execute is not null)
         {
-            var gesture = new MenuItem { Header = "Thử bấm hoặc kéo thật…" };
+            var gesture = new MenuItem { Header = step ? "▶ Bấm thử bước" : "Thử bấm hoặc kéo thật…" };
             gesture.Click += async (_, _) =>
             {
-                if (MessageBox.Show(this, "Thực hiện một thao tác trên cửa sổ đã khóa nếu điều kiện khớp?",
+                if (step || MessageBox.Show(this, "Thực hiện một thao tác trên cửa sổ đã khóa nếu điều kiện khớp?",
                     "Chạy thử Action", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK)
                     await execute();
             };
@@ -441,25 +529,38 @@ public partial class MainWindow
             setup.Children.Add(EmptyBlocks("Không có vùng hoặc ảnh còn thiếu trong danh sách."));
         BlockToolbar(canvas, "Giữ tay nắm rồi kéo bước trong cùng giai đoạn.", ("+ Bước", () => BlockCommand("newStep")),
             ("Mở Set up", () => ShowPage("setup")));
-        foreach (var stage in Blocks("stage"))
+        var roomGroups = Blocks("blockGroupRoom").ToLookup(row => row[2], row => row[1]);
+        var groups = Blocks("blockGroup").ToDictionary(row => row[1]);
+        canvas.Children.Add(TestSequenceButton("luồng phòng", Blocks("blockStep").Where(row => row[2] is "1" or "2" or "3" or "4" && row[9] == "1")));
+        foreach (var stage in Blocks("stage").Where(row => row[1] != "6"))
         {
             var steps = Blocks("blockStep").Where(row => row[2] == stage[1]).ToArray();
             var section = BlockLane(canvas, stage[2], Blue);
             if (steps.Length == 0)
                 section.Children.Add(EmptyBlocks("Chưa có bước cho giai đoạn này."));
+            else
+                section.Children.Add(TestSequenceButton("giai đoạn", steps.Where(row => row[9] == "1")));
             for (var position = 0; position < steps.Length; position++)
             {
                 var row = steps[position];
                 var details = Details(row[9] == "0" ? "Đã tắt theo nhóm" : "", row[8] == "1" ? "Chỉ chờ" : "Bấm",
                     row[4].Length > 0 ? $"Nhóm {row[4]}" : "", row[7].Length > 0 ? $"Vùng {row[7]}" : "Toàn cửa sổ",
-                    row[5] == "1" ? $"PNG {row[6]}" : $"OCR {row[6]}");
+                    row[5] == "1" ? $"PNG {row[6]}" : $"OCR {row[6]}", row.Length > 10 && row[10].Length > 0 ? $"Khi nhận {row[10]}" : "");
                 var order = steps.Length > 1 ? new BlockOrder("moveStep", stage[1], Index(row)) : null;
                 var step = AddBlockTools(BlockTile(row[3], details, Blue, () => BlockCommand("editStep", Index(row)), order,
                     position > 0 ? Index(steps[position - 1]) : 0, position + 1 < steps.Length ? Index(steps[position + 1]) : 0),
                     "pickStep", Index(row), probe: "step");
                 if (row[5] == "1") AttachAssetPreview(step, row[6]);
+                if (row[8] != "1") ((StackPanel)step.Child).Children.Add(TestClickButton("step", Index(row)));
                 section.Children.Add(step);
             }
+            foreach (var id in roomGroups[stage[1]])
+                if (groups.TryGetValue(id, out var group))
+                    section.Children.Add(BlockTile(group[2], "Nhóm thuộc giai đoạn này", Teal, () =>
+                    {
+                        blockSection = "groups";
+                        return BlockCommand("editGroup", Index(group));
+                    }, verb: "Mở nhóm"));
         }
     }
 
@@ -481,6 +582,9 @@ public partial class MainWindow
         var groups = Blocks("blockGroup").ToArray();
         var transmits = Blocks("blockTransmit").ToArray();
         var rules = Blocks("blockRule").ToLookup(row => row[3], StringComparer.OrdinalIgnoreCase);
+        var steps = Blocks("blockStep").ToLookup(row => row[4], StringComparer.OrdinalIgnoreCase);
+        var stages = Blocks("stage").ToDictionary(row => row[1], row => row[2]);
+        var parentStages = Blocks("blockGroupRoom").ToDictionary(row => row[1], row => row[2]);
         var names = groups.Select(row => row[2]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var visited = new HashSet<int>();
         foreach (var row in groups.Where(row => !names.Contains(row[3])))
@@ -500,12 +604,25 @@ public partial class MainWindow
             if (!visited.Add(number))
                 return;
             var children = BlockLane(host, $"Nhóm   {group[2]}", Teal);
+            children.Children.Add(TestSequenceButton("nhóm", steps[group[2]]));
             var receive = group[5] == "4" ? "None" : group[5] == "3" ? "Always Active" : group.Length > 6
                 ? $"Receive {(group[5] == "2" ? "tất cả" : "bất kỳ")} · {string.Join(", ", group.Skip(6))}"
                 : "Receive mở";
-            children.Children.Add(BlockTile("Cấu hình nhóm", Details(group[4] == "1" ? "Đang bật" : "Đã tắt", receive),
+            var roomStage = parentStages.TryGetValue(group[1], out var stageId) && stages.TryGetValue(stageId, out var stageName)
+                ? $"Luồng phòng cha · {stageName}" : "";
+            children.Children.Add(BlockTile("Cấu hình nhóm", Details(group[4] == "1" ? "Đang bật" : "Đã tắt", receive, roomStage),
                 Teal, () => BlockCommand("editGroup", number)));
             AddSignalSocket(children, number, isGroup: true);
+            foreach (var step in steps[group[2]])
+            {
+                var stepIndex = Index(step);
+                var tile = AddBlockTools(BlockTile(step[3], Details(stages.GetValueOrDefault(step[2], "Bước Set up"),
+                    step[8] == "1" ? "Chỉ chờ" : "Bấm"), Blue, () => BlockCommand("editStep", stepIndex)),
+                    "pickStep", stepIndex, probe: "step");
+                if (step[5] == "1") AttachAssetPreview(tile, step[6]);
+                if (step[8] != "1") ((StackPanel)tile.Child).Children.Add(TestClickButton("step", stepIndex));
+                children.Children.Add(tile);
+            }
             foreach (var row in transmits.Where(row => row[3].Equals(group[2], StringComparison.OrdinalIgnoreCase)))
                 children.Children.Add(TransmitTile(row));
             foreach (var row in rules[group[2]])
@@ -515,6 +632,8 @@ public partial class MainWindow
                     hasProgram ? $"{row[9]} khối" : ""), Violet,
                     () => BlockCommand("editRule", Index(row)), verb: "Xem luật"), row.Length > 10 ? row[10] : "");
                 ((StackPanel)tile.Child).Children.Add(BlockButton("Ghép khối", () => BlockCommand("editProgram", Index(row))));
+                if (row[5] == "Bấm ô" && !hasProgram)
+                    ((StackPanel)tile.Child).Children.Add(TestClickButton("action", Index(row)));
                 AddSignalSocket((StackPanel)tile.Child, Index(row));
                 children.Children.Add(tile);
             }

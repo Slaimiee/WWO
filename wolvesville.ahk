@@ -434,11 +434,8 @@ class WolvesvilleMacro {
             return
         try {
             if this.background {
-                backend := this.rules.actions.tx.FindTextBackend()
-                if !backend || !HasMethod(backend, "BindWindow") || !HasMethod(backend, "Find")
-                    throw Error("Chạy ngầm cần Lib\FindText.ahk có API BindWindow và Find.")
-                if WinGetMinMax(this.manager.bound.hwnd) = -1
-                    throw Error("Hãy khôi phục cửa sổ đã thu nhỏ trước khi chạy ngầm.")
+                hwnd := this.manager.bound.hwnd
+                this.BackgroundFrame(hwnd, this.ClientArea(hwnd), Map())
             }
             this.setup.Prepare()
             this.ShowTab(1)
@@ -536,23 +533,29 @@ class WolvesvilleMacro {
                 this.message.Text := "Đang theo dõi trận. Chờ bước " this.steps[this.step].label "."
             else
                 this.message.Text := "Đang tìm nút " this.steps[this.step].label "…"
-            group := this.steps[this.step].group
-            ready := this.rules.actions.IsActive(group)
-            if !ready
-                this.message.Text := "Đang chờ Receive của nhóm " group "."
-            found := ready
-                ? this.setup.Find(this.step, hwnd, area, client, cache) : 0
-            if !found {
+            current := this.steps[this.step]
+            result := this.setup.FindReadyStep(this.step, verifyRoom, hwnd, area, client, cache)
+            if !result {
+                receive := this.setup.ReceiveName(current)
+                if !this.rules.actions.IsActive(current.group)
+                    this.message.Text := "Đang chờ Receive của nhóm " current.group "."
+                else if receive && !this.rules.actions.live.Has(receive)
+                    this.message.Text := "Bước " current.label " đang chờ Transmit " receive "."
                 this.match := 0
                 if inMatch
                     this.rules.RunFrame(hwnd, client, cache)
                 return
             }
+            index := result.index
+            found := result.area
+            step := this.steps[index]
+            if index != this.step
+                this.message.Text := "Transmit " this.setup.ReceiveName(step) " đang khớp. Chuyển tới " step.label "."
             x := found.x
             y := found.y
-            if !this.match || Abs(x - this.match.x) > 3 || Abs(y - this.match.y) > 3 {
-                this.match := {x: x, y: y, since: A_TickCount}
-                if !verifyRoom && this.step = this.setup.start
+            if !this.match || this.match.index != index || Abs(x - this.match.x) > 3 || Abs(y - this.match.y) > 3 {
+                this.match := {index: index, x: x, y: y, since: A_TickCount}
+                if !verifyRoom && index = this.setup.start
                     SetTimer(this.startCheck, -1500)
                 return
             }
@@ -564,23 +567,17 @@ class WolvesvilleMacro {
                 this.message.Text := "Đã trở lại phòng. Đang chờ Start Game."
                 return
             }
-            if this.step = this.setup.start && A_TickCount - this.match.since < 1500
+            if index = this.setup.start && A_TickCount - this.match.since < 1500
                 return
-            if !this.steps[this.step].wait {
-                if !this.background && !this.OwnsArea(hwnd, x, y, found.w, found.h)
-                    return
-                step := this.steps[this.step]
-                target := step.HasOwnProp("clickRegion") ? this.rules.ScreenArea(step.clickRegion, client) : found
-                if !target || !this.ClickTarget(hwnd, target.x + target.w // 2, target.y + target.h // 2)
-                    return
-            }
-            if this.step = this.setup.start {
+            if !step.wait && !this.setup.ClickMatch(step, hwnd, client, found)
+                return
+            if index = this.setup.start {
                 SetTimer(this.startCheck, 0)
                 this.rules.ResetRound(true)
                 this.matchReady := A_TickCount + 2000
             }
-            if this.setup.next.Has(this.step) {
-                this.step := this.setup.next[this.step]
+            if this.setup.next.Has(index) {
+                this.step := this.setup.next[index]
             } else {
                 this.step := this.setup.confirm
                 this.verifying := true
@@ -592,18 +589,20 @@ class WolvesvilleMacro {
         }
     }
 
-    Find(hwnd, area, templates) {
+    Find(hwnd, area, templates, cache := unset) {
         if !area
             return 0
-        if this.HasOwnProp("background") && this.background
-            return this.FindBoundPng(hwnd, area, templates)
+        if this.background {
+            client := this.ClientArea(hwnd)
+            frame := this.BackgroundFrame(hwnd, client, IsSet(cache) ? cache : Map())
+        }
         sx := area.HasOwnProp("sx") ? area.sx : 1
         sy := area.HasOwnProp("sy") ? area.sy : 1
         seen := Map()
         ; Try the calibrated size for all variants before trying object size changes.
         for ratio in [1, 0.95, 1.05, 0.9, 1.1, 0.8, 1.2] {
             for sample in templates {
-                if !WinActive(hwnd)
+                if !this.background && !WinActive(hwnd)
                     return 0
                 original := sample.bitmap
                 w := Max(1, Round(original.w * sx * ratio))
@@ -616,6 +615,12 @@ class WolvesvilleMacro {
                     continue
                 sizes[key] := true
                 bitmap := this.ScaledSample(sample, w, h)
+                if this.background {
+                    hit := frame.FindPixels(bitmap, area.x - client.x, area.y - client.y, area.w, area.h, this.tolerance)
+                    if hit
+                        return {x: client.x + hit.x, y: client.y + hit.y, w: w, h: h, label: sample.label}
+                    continue
+                }
                 if ImageSearch(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
                     "*" this.tolerance " HBITMAP:*" bitmap.handle)
                     && WinActive(hwnd) && this.OwnsArea(hwnd, x, y, w, h)
@@ -640,17 +645,17 @@ class WolvesvilleMacro {
         return sample.scaled[key]
     }
 
-    FindBoundPng(hwnd, area, templates) {
+    BackgroundFrame(hwnd, client, cache) {
         if WinGetMinMax(hwnd) = -1
-            return 0
-        for sample in templates {
-            if !sample.HasOwnProp("path") || InStr(sample.path, "|")
-                continue
-            hit := this.rules.actions.tx.FindBound(hwnd, area, "|<>##$" sample.path)
-            if hit
-                return {x: hit.1, y: hit.2, w: hit.3, h: hit.4, label: sample.label}
+            throw Error("Hãy khôi phục cửa sổ đã thu nhỏ trước khi chạy ngầm.")
+        if !cache.Has("backgroundFrame") {
+            frame := ScreenBitmap.Copy(client.w, client.h, 0, 0, 0, 0, 0, hwnd)
+            first := frame.ColorAt(0, 0)
+            if first = 0 && frame.IsFlat(first)
+                throw Error("Cửa sổ trả về ảnh trống khi quét ngầm. Hãy thử khôi phục cửa sổ hoặc dùng chế độ quét thường.")
+            cache["backgroundFrame"] := frame
         }
-        return 0
+        return cache["backgroundFrame"]
     }
 
     ClickTarget(hwnd, x, y) {
@@ -661,10 +666,22 @@ class WolvesvilleMacro {
             x -= client.x, y -= client.y
             if x < 0 || y < 0 || x >= client.w || y >= client.h || WinGetMinMax(hwnd) = -1
                 return false
-            delay := A_ControlDelay
-            SetControlDelay(-1)
-            try ControlClick("x" x " y" y, "ahk_id " hwnd, , "Left", 1, "NA Pos")
-            finally SetControlDelay(delay)
+            point := Buffer(8)
+            target := hwnd
+            Loop 32 {
+                NumPut("Int", client.x + x, "Int", client.y + y, point)
+                if !DllCall("ScreenToClient", "Ptr", target, "Ptr", point, "Int")
+                    return false
+                child := DllCall("ChildWindowFromPointEx", "Ptr", target, "Int64", NumGet(point, "Int64"), "UInt", 7, "Ptr")
+                if !child || child = target {
+                    coordinates := (NumGet(point, 0, "Int") & 0xFFFF) | ((NumGet(point, 4, "Int") & 0xFFFF) << 16)
+                    if !DllCall("PostMessageW", "Ptr", target, "UInt", 0x0201, "UPtr", 1, "Ptr", coordinates, "Int")
+                        return false
+                    return !!DllCall("PostMessageW", "Ptr", target, "UInt", 0x0202, "UPtr", 0, "Ptr", coordinates, "Int")
+                }
+                target := child
+            }
+            return false
         } else {
             if GetKeyState("LButton", "P") || !WinActive(hwnd) || !this.OwnsArea(hwnd, x, y, 1, 1)
                 return false
@@ -1060,6 +1077,8 @@ class ScreenBitmap {
             if !previousDestination
                 throw OSError()
             if hwnd {
+                ; Initialize capture so an app that does not paint is detectable.
+                DllCall("gdi32\PatBlt", "Ptr", destination, "Int", 0, "Int", 0, "Int", width, "Int", height, "UInt", 0x00000042)
                 ok := DllCall("user32\PrintWindow", "Ptr", hwnd, "Ptr", destination, "UInt", 3, "Int")
             } else if sourceWidth && sourceHeight {
                 DllCall("gdi32\SetStretchBltMode", "Ptr", destination, "Int", 4)
@@ -1086,6 +1105,78 @@ class ScreenBitmap {
                 DllCall("gdi32\DeleteDC", "Ptr", source)
             DllCall("ReleaseDC", "Ptr", 0, "Ptr", desktop)
         }
+    }
+
+    Pixels() {
+        if this.HasOwnProp("pixelBuffer")
+            return this.pixelBuffer
+        info := Buffer(40, 0)
+        NumPut("UInt", 40, "Int", this.w, "Int", -this.h, "UShort", 1, "UShort", 32, info)
+        pixels := Buffer(this.w * this.h * 4)
+        dc := DllCall("GetDC", "Ptr", 0, "Ptr")
+        if !dc
+            throw OSError()
+        try {
+            if DllCall("gdi32\GetDIBits", "Ptr", dc, "Ptr", this.handle, "UInt", 0, "UInt", this.h,
+                "Ptr", pixels, "Ptr", info, "UInt", 0, "Int") != this.h
+                throw Error("Không đọc được điểm ảnh của khung hình.")
+        } finally DllCall("ReleaseDC", "Ptr", 0, "Ptr", dc)
+        return this.pixelBuffer := pixels
+    }
+
+    ColorAt(x, y) => NumGet(this.Pixels(), 4 * (y * this.w + x), "UInt") & 0xFFFFFF
+
+    IsFlat(color) {
+        Loop 9 {
+            y := (A_Index - 1) * (this.h - 1) // 8
+            Loop 9
+                if this.ColorAt((A_Index - 1) * (this.w - 1) // 8, y) != color
+                    return false
+        }
+        return true
+    }
+
+    FindPixels(sample, x, y, w, h, tolerance) {
+        left := Max(0, x), top := Max(0, y)
+        right := Min(this.w, x + w) - sample.w
+        bottom := Min(this.h, y + h) - sample.h
+        pixels := this.Pixels(), reference := sample.Pixels()
+        centerX := sample.w // 2, centerY := sample.h // 2
+        anchors := [[centerX, centerY], [sample.w - 1, sample.h - 1], [0, 0]]
+        for anchor in anchors
+            anchor.Push(sample.ColorAt(anchor[1], anchor[2]))
+        Loop Max(0, bottom - top + 1) {
+            row := top + A_Index - 1
+            Loop Max(0, right - left + 1) {
+                col := left + A_Index - 1
+                for anchor in anchors
+                    if !ScreenBitmap.ColorsMatch(NumGet(pixels, 4 * ((row + anchor[2]) * this.w + col + anchor[1]), "UInt"),
+                        anchor[3], tolerance)
+                        continue 2
+                if this.PixelsMatch(pixels, reference, col, row, sample.w, sample.h, tolerance)
+                    return {x: col, y: row}
+            }
+        }
+        return 0
+    }
+
+    PixelsMatch(pixels, reference, col, row, w, h, tolerance) {
+        Loop h {
+            current := ((row + A_Index - 1) * this.w + col) * 4
+            expected := (A_Index - 1) * w * 4
+            Loop w {
+                if !ScreenBitmap.ColorsMatch(NumGet(pixels, current, "UInt"), NumGet(reference, expected, "UInt"), tolerance)
+                    return false
+                current += 4, expected += 4
+            }
+        }
+        return true
+    }
+
+    static ColorsMatch(actual, expected, tolerance) {
+        return Abs((actual & 255) - (expected & 255)) <= tolerance
+            && Abs(((actual >> 8) & 255) - ((expected >> 8) & 255)) <= tolerance
+            && Abs(((actual >> 16) & 255) - ((expected >> 16) & 255)) <= tolerance
     }
 
     SavePng(path) {

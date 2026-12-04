@@ -109,6 +109,10 @@
                     this.ValidatePoint(item.b)
                 if item.a = "swipe"
                     this.ValidatePoint(item.c)
+            case "typeText":
+                content := this.expressions.Parse(item.a)
+                if content.kind != "t" || Trim(content.value) = "" || StrLen(content.value) > 1000 || RegExMatch(content.value, "[\x00-\x1f\x7f]")
+                    throw Error("Nhập nội dung một dòng, tối đa 1000 ký tự.")
             case "log", "stop", "forever", "break":
             default: throw Error("Kiểu khối không hợp lệ.")
         }
@@ -296,6 +300,18 @@
                             throw Error("Hành động của luật hiện chưa thực hiện được.")
                         return true
                     }
+                case "typeText":
+                    macro := this.rules.macro
+                    if macro.background || !macro.manager.CheckBinding() || macro.manager.bound.hwnd != hwnd || !WinActive(hwnd)
+                        throw Error("Khối Nhập dữ liệu cần cửa sổ đã khóa ở phía trước.")
+                    rule := session.rule
+                    excluded := rule.exclude ? this.rules.completed.Get(rule.after, "") : ""
+                    now := this.rules.Evaluate(rule, hwnd, client, cache, excluded)
+                    if !now || now.slot != session.action.slot || now.signal != session.action.signal || !WinActive(hwnd)
+                        throw Error("Điều kiện nhập dữ liệu hoặc cửa sổ đích đã thay đổi.")
+                    SendText(this.expressions.Parse(node.a).value)
+                    this.rules.nextAction := A_TickCount + 650
+                    return true
                 case "log":
                     text := node.a
                     position := 1

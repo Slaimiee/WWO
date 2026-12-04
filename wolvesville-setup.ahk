@@ -3,7 +3,7 @@
         this.macro := macro
         this.path := A_ScriptDir "\Wolvesville-setup.ini"
         this.editor := 0
-        this.stages := ["Vào phòng", "Bắt đầu trận", "Sau trận", "Xác nhận về phòng", "Dấu hiệu màn chính"]
+        this.stages := ["Vào phòng", "Bắt đầu trận", "Sau trận", "Xác nhận về phòng", "Dấu hiệu màn chính", "Bước nhóm"]
         this.steps := []
         for defaults in [
             ["Play", "play.png", 1], ["Custom Game", "custom-game.png", 1],
@@ -28,13 +28,13 @@
             section := "Step" A_Index
             this.steps.Push({label: IniRead(this.path, section, "Label", section),
                 file: IniRead(this.path, section, "File", ""),
-                stage: Max(1, Min(5, Integer(IniRead(this.path, section, "Stage", "1")))),
+                stage: Max(1, Min(6, Integer(IniRead(this.path, section, "Stage", "1")))),
                 source: Max(1, Min(3, Integer(IniRead(this.path, section, "Source", "1")))),
                 group: IniRead(this.path, section, "Group",
                     IniRead(this.path, section, "Enabled", "1") = "0" ? "Bước tạm tắt" : ""),
                 wait: Integer(IniRead(this.path, section, "Wait", "0")),
                 region: IniRead(this.path, section, "Region", ""),
-                pattern: IniRead(this.path, section, "Pattern", "")})
+                pattern: IniRead(this.path, section, "Pattern", ""), receive: IniRead(this.path, section, "Receive", "")})
         }
     }
 
@@ -47,9 +47,11 @@
         try {
             FileOpen(temp, "w", "UTF-16").Close()
             IniWrite(steps.Length, temp, "Steps", "Count")
-            for index, step in steps
+            for index, step in steps {
                 for key in ["Label", "File", "Stage", "Source", "Group", "Wait", "Region", "Pattern"]
                     IniWrite(step.%StrLower(key)%, temp, "Step" index, key)
+                IniWrite(this.ReceiveName(step), temp, "Step" index, "Receive")
+            }
             FileMove(temp, this.path, true)
         } finally {
             if FileExist(temp)
@@ -102,17 +104,18 @@
         this.downButton.Enabled := index > 0 && index < this.steps.Length
     }
 
-    Edit(index) {
+    Edit(index, copy := 0) {
         if this.editor || this.macro.IsBusy()
             return
         if !this.HasOwnProp("editPane")
             this.BuildEditor(this.macro.manager.gui)
         if !index
             this.Deselect()
-        step := index ? this.steps[index] : {label: "", file: "", stage: 1,
+        step := copy ? copy : index ? this.steps[index] : {label: "", file: "", stage: 1,
             group: "", wait: 0, source: 1, region: "", pattern: ""}
         this.editor := true
         this.editIndex := index
+        this.editCopy := copy
         this.title.Text := index ? "Sửa bước" : "Thêm bước"
         this.label.Value := step.label
         this.stage.Choose(step.stage)
@@ -126,6 +129,7 @@
         this.file.Value := step.file
         this.region.Value := step.region
         this.pattern.Value := step.pattern
+        this.receive.Text := this.ReceiveName(step)
         this.status.Text := ""
         this.macro.settings.Show(false)
         this.editPane.Show()
@@ -153,6 +157,7 @@
         this.region := WolvesvilleEdit(panel, "x30 y367 w357", "Tên vùng • bắt buộc cho OCR")
         panel.AddText("x30 y406", "Biểu thức OCR")
         this.pattern := WolvesvilleEdit(panel, "x30 y429 w357", "Ví dụ i)^Join room$")
+        this.receive := panel.AddComboBox("x289 y492 w288", [])
         panel.AddText("x421 y96", "Chọn nhanh ảnh PNG")
         this.imagePicker := panel.AddListBox("x421 y120 w388 h150", [])
         this.imagePicker.OnEvent("Change", (control, *) => control.Value ? this.file.Value := control.Text : "")
@@ -196,7 +201,7 @@
             file := StrLower(Trim(this.file.Value))
             region := StrLower(Trim(this.region.Value))
             pattern := Trim(this.pattern.Value)
-            wait := stage > 3 || this.wait.Value
+            wait := stage = 4 || stage = 5 || this.wait.Value
             if !label
                 throw Error("Nhập tên bước.")
             if region && !this.macro.rules.regions.Has(region)
@@ -219,10 +224,21 @@
             if stage = 2 && wait
                 throw Error("Bước Bắt đầu trận cần một thao tác bấm.")
             group := this.groupPick.Value > 1 ? this.groupPick.Text : ""
+            if stage = 6 && !group
+                throw Error("Chọn nhóm cho bước này.")
+            receive := Trim(this.receive.Text)
+            if receive && !this.macro.rules.actions.tx.Has(receive)
+                throw Error("Chọn một Transmit đã tạo cho bước này.")
             step := {label: label, stage: stage, source: source, group: group,
-                wait: wait, file: file, region: region, pattern: pattern}
-            if index && this.steps[index].HasOwnProp("clickRegion")
-                step.clickRegion := this.steps[index].clickRegion
+                wait: wait, file: file, region: region, pattern: pattern, receive: receive}
+            original := index ? this.steps[index] : this.editCopy
+            if original && original.HasOwnProp("clickRegion")
+                step.clickRegion := original.clickRegion
+            if this.editCopy && stage != 1 && stage != 3 && stage != 6 {
+                for existing in this.steps
+                    if existing.stage = stage
+                        throw Error("Giai đoạn này chỉ có một bước. Chọn giai đoạn khác để lưu bản sao.")
+            }
             updated := this.steps.Clone()
             if index
                 updated[index] := step
@@ -251,6 +267,53 @@
         }
     }
 
+    CopyStep(index) {
+        if index < 1 || index > this.steps.Length
+            throw Error("Chọn một bước để sao chép.")
+        this.copiedStep := this.steps[index].Clone()
+        this.macro.sample.Choose(index)
+        this.macro.UpdateSampleStatus("Đã sao chép bước. Nhấn Ctrl+V để tạo bản sao.")
+    }
+
+    PasteStep(index) {
+        if !this.HasOwnProp("copiedStep")
+            throw Error("Chọn một bước rồi nhấn Ctrl+C trước.")
+        if this.steps.Length >= 100
+            throw Error("Đã đạt giới hạn 100 bước Set up.")
+        step := this.copiedStep.Clone()
+        names := Map()
+        names.CaseSense := "Off"
+        for existing in this.steps
+            names[existing.label] := true
+        suffix := " - Bản sao"
+        step.label := SubStr(step.label, 1, 120 - StrLen(suffix)) suffix
+        number := 1
+        while names.Has(step.label) {
+            number += 1
+            suffix := " - Bản sao " number
+            step.label := SubStr(this.copiedStep.label, 1, 120 - StrLen(suffix)) suffix
+        }
+        if step.stage != 1 && step.stage != 3 && step.stage != 6 {
+            this.Close()
+            this.Edit(0, step)
+            this.status.Text := "Chọn giai đoạn theo ý bạn rồi bấm Lưu bước. Bắt đầu trận, Xác nhận về phòng và Dấu hiệu màn chính chỉ có một bước mỗi loại."
+            return "step"
+        }
+        insertAt := this.steps.Length + 1
+        if index > 0 && index <= this.steps.Length && this.steps[index].stage = step.stage
+            insertAt := index + 1
+        else
+            for position, existing in this.steps
+                if existing.stage = step.stage
+                    insertAt := position + 1
+        updated := this.steps.Clone()
+        updated.InsertAt(insertAt, step)
+        this.Save(updated)
+        this.Refresh(insertAt)
+        this.macro.UpdateSampleStatus("Đã tạo bước “" step.label "”.")
+        return "setup"
+    }
+
     Move(direction) {
         index := this.macro.sample.Value
         this.MoveTo(index, index + direction)
@@ -274,7 +337,7 @@
         groups := [[], [], [], [], []]
         this.templates := Map()
         for index, step in this.steps {
-            if !this.macro.rules.actions.IsEnabled(step.group)
+            if step.stage = 6 || !this.macro.rules.actions.IsEnabled(step.group)
                 continue
             if step.region && !this.macro.rules.regions.Has(step.region) {
                 if step.stage > 3
@@ -311,7 +374,7 @@
                 this.next[index] := route[position + 1]
     }
 
-    Find(index, hwnd, area, client, cache) {
+    Find(index, hwnd, area, client, cache, samples := unset) {
         step := this.steps[index]
         if step.region {
             area := this.macro.rules.ScreenArea(step.region, client)
@@ -319,7 +382,7 @@
                 return 0
         }
         if step.source = 1
-            return this.macro.Find(hwnd, area, this.templates[index])
+            return this.macro.Find(hwnd, area, IsSet(samples) ? samples : this.templates[index], cache)
         if step.source = 3 {
             match := this.macro.rules.actions.tx.Matches({source:3, region:step.region, value:step.pattern}, hwnd, client, cache)
             return match ? {x:client.x + match.x, y:client.y + match.y, w:1, h:1} : 0
@@ -328,5 +391,39 @@
             if RegExMatch(line, step.pattern)
                 return area
         return 0
+    }
+
+    ReceiveName(step) => step.HasOwnProp("receive") ? step.receive : ""
+
+    IsReady(step) {
+        actions := this.macro.rules.actions
+        receive := this.ReceiveName(step)
+        return actions.IsActive(step.group) && (!receive || actions.live.Has(receive))
+    }
+
+    FindReadyStep(current, verify, hwnd, area, client, cache) {
+        step := this.steps[current]
+        if this.IsReady(step) && (found := this.Find(current, hwnd, area, client, cache))
+            return {index: current, area: found}
+        if verify || (step.stage != 1 && step.stage != 3)
+            return 0
+        next := current
+        while this.next.Has(next) {
+            next := this.next[next]
+            candidate := this.steps[next]
+            if candidate.stage != step.stage && !(step.stage = 1 && candidate.stage = 2)
+                break
+            if this.ReceiveName(candidate) && this.IsReady(candidate)
+                && (found := this.Find(next, hwnd, area, client, cache))
+                return {index: next, area: found}
+        }
+        return 0
+    }
+
+    ClickMatch(step, hwnd, client, found) {
+        if !this.macro.background && !this.macro.OwnsArea(hwnd, found.x, found.y, found.w, found.h)
+            return false
+        target := step.HasOwnProp("clickRegion") ? this.macro.rules.ScreenArea(step.clickRegion, client) : found
+        return target && this.macro.ClickTarget(hwnd, target.x + target.w // 2, target.y + target.h // 2)
     }
 }

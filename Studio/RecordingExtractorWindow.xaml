@@ -52,6 +52,7 @@
         <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="4,0,0,0">
                 <TextBlock Text="Trích xuất nhận diện" FontSize="17" FontWeight="Bold" Margin="0,0,0,12"/>
+                <StackPanel x:Name="RecognitionFields">
                 <TextBlock Text="Cách nhận diện"/>
                 <ComboBox x:Name="Recognition" SelectedIndex="0" SelectionChanged="RecognitionChanged">
                     <ComboBoxItem Content="Ảnh PNG"/>
@@ -63,17 +64,49 @@
                 <TextBlock x:Name="ValueCaption" Text="Tên ảnh PNG" Margin="0,10,0,3"/>
                 <TextBox x:Name="RecognitionValue"/>
                 <Button x:Name="OcrButton" Content="Đọc thử OCR và tạo Regex" Click="TestOcr" Visibility="Collapsed" Margin="0,6,0,0"/>
+                </StackPanel>
                 <TextBlock Text="Tạo thành phần" Margin="0,14,0,3"/>
                 <ComboBox x:Name="Component" SelectedIndex="0" SelectionChanged="ComponentChanged">
                     <ComboBoxItem Content="Bước Set up"/>
                     <ComboBoxItem Content="Tín hiệu nhận diện"/>
-                    <ComboBoxItem Content="Transmit + Rule + Action Click"/>
+                    <ComboBoxItem Content="Luật tùy chỉnh"/>
+                    <ComboBoxItem Content="Bước nhóm"/>
                 </ComboBox>
+                <ComboBox x:Name="StepGroup" Visibility="Collapsed" Margin="0,6,0,0" ToolTip="Chọn nhóm điều khiển bước này"/>
+                <StackPanel x:Name="RuleOptions" Margin="0,8,0,0" Visibility="Collapsed">
+                    <TextBlock Text="Nhóm của luật"/>
+                    <ComboBox x:Name="RuleGroup" Margin="0,3,0,8"/>
+                    <TextBlock Text="Khi nào luật khớp?"/>
+                    <ComboBox x:Name="RuleTrigger" SelectedIndex="0" SelectionChanged="ComponentChanged" Margin="0,3,0,8">
+                        <ComboBoxItem Content="Khi vùng đã khoanh khớp"/>
+                        <ComboBoxItem Content="Khi nhận tín hiệu mới từ vùng đã khoanh"/>
+                        <ComboBoxItem Content="Khi nhận tín hiệu có sẵn"/>
+                    </ComboBox>
+                    <StackPanel x:Name="SignalOptions" Visibility="Collapsed" Margin="0,0,0,8">
+                        <TextBlock Text="Tên tín hiệu"/>
+                        <TextBox x:Name="NewRuleSignal" Margin="0,3,0,0" ToolTip="Để trống để đặt theo tên luật"/>
+                        <ComboBox x:Name="ExistingRuleSignal" Margin="0,3,0,0"/>
+                    </StackPanel>
+                    <TextBlock Text="Khi khớp thì làm gì?"/>
+                    <ComboBox x:Name="RuleAction" SelectedIndex="0" SelectionChanged="ComponentChanged" Margin="0,3,0,0">
+                        <ComboBoxItem Content="Để trống hành động để ghép khối sau"/>
+                        <ComboBoxItem Content="Bấm vào điểm đã ghi"/>
+                        <ComboBoxItem Content="Nhập dữ liệu"/>
+                    </ComboBox>
+                    <StackPanel x:Name="RuleTextFields" Visibility="Collapsed" Margin="0,8,0,0">
+                        <TextBlock Text="Nội dung cần nhập"/>
+                        <TextBox x:Name="RuleText" MaxLength="1000" TextWrapping="Wrap" Margin="0,3,0,4"/>
+                        <TextBlock Text="Nội dung sẽ được gõ vào ô đang có tiêu điểm trong cửa sổ đã khóa." TextWrapping="Wrap"/>
+                    </StackPanel>
+                </StackPanel>
                 <ComboBox x:Name="Stage" SelectedIndex="0" Margin="0,6,0,0">
                     <ComboBoxItem Content="Vào phòng"/>
                     <ComboBoxItem Content="Bắt đầu trận"/>
                     <ComboBoxItem Content="Sau trận"/>
+                    <ComboBoxItem Content="Xác nhận về phòng"/>
+                    <ComboBoxItem Content="Dấu hiệu màn chính"/>
                 </ComboBox>
+                <TextBlock x:Name="StepHint" TextWrapping="Wrap" Margin="0,5,0,0"/>
                 <TextBlock Text="Tên bước hoặc luật" Margin="0,10,0,3"/>
                 <TextBox x:Name="ComponentName"/>
                 <CheckBox x:Name="OpenAfterCreate" Content="Mở Khối macro sau khi tạo" IsChecked="True" Margin="0,10,0,0"/>

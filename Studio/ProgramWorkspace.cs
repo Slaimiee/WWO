@@ -67,6 +67,7 @@ public partial class MainWindow
         new("add", "cộng vào biến …", "BIẾN / BIỂU THỨC", Variables, "dem", "1"),
         new("expr:v", "giá trị biến", "BIẾN / BIỂU THỨC", Variables),
         new("action", "Click / Swipe", "HÀNH ĐỘNG", Advanced),
+        new("typeText", "Nhập dữ liệu", "HÀNH ĐỘNG", Advanced, "@t0:"),
         new("expr:p", "tọa độ X, Y", "HÀNH ĐỘNG", Advanced, "@p0:n1:0n1:0"),
         new("log", "hiện trạng thái", "HÀNH ĐỘNG", Advanced, "Giá trị: $dem"),
         new("stop", "kết thúc chuỗi", "HÀNH ĐỘNG", Advanced),
@@ -685,6 +686,10 @@ public partial class MainWindow
                 case "ifCompare":
                     Input(0, "Vế trái"); Input(1, "Toán tử", ["=", "!=", ">", ">=", "<", "<="]); Input(2, "Vế phải"); break;
                 case "log": Input(0, "Nội dung", width: 250); break;
+                case "typeText":
+                    values.Children.Add(ExpressionField("Nội dung cần nhập", Expression.Decode(node.Values[0], 't'),
+                        replacement => node.Values[0] = replacement.Encode(), 't'));
+                    break;
                 case "action":
                     Input(0, "Thao tác", ["", "click", "swipe"], labels: ["Theo luật", "Click", "Swipe"]);
                     if (node.Values[0].Length > 0)
@@ -753,7 +758,11 @@ public partial class MainWindow
                     inspectedCard = panel;
                 }
                 if (node.Kind == "action" && program.Length > 5)
+                {
                     properties.Children.Add(BlockButton("▶ Chạy thử khối", () => TestAction(false)));
+                    if (node.Values[0] == "click")
+                        properties.Children.Add(BlockButton("▶ Bấm thử Click", () => TestAction(true)));
+                }
                 if (values.Children.Count > 0)
                     properties.Children.Add(BlockButton("Kiểm tra biểu thức", async () =>
                     {

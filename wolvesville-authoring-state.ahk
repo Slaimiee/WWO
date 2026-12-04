@@ -149,7 +149,7 @@ class WolvesvilleLibrary {
         this.name := WolvesvilleEdit(panel, "x438 y385 w371", "Ví dụ phase hoặc slot1 • có thể để trống")
         panel.AddButton("x30 y424 w109", "Chụp thêm mẫu").OnEvent("Click", ObjBindMethod(this, "Capture"))
         panel.AddButton("x148 y424 w86", "Quét thử").OnEvent("Click", ObjBindMethod(this, "Test"))
-        panel.AddButton("x243 y424 w158", "Xóa mẫu mới nhất").OnEvent("Click", ObjBindMethod(this, "DeleteImage"))
+        panel.AddButton("x243 y424 w158", "Xóa ảnh").OnEvent("Click", (*) => this.DeleteImage())
         panel.AddButton("x438 y424 w132", "Vẽ vùng").OnEvent("Click", ObjBindMethod(this, "Draw"))
         panel.AddButton("x581 y424 w114", "Xóa vùng").OnEvent("Click", ObjBindMethod(this, "DeleteArea"))
         WolvesvilleLine(panel, 30, 468, 779)
@@ -157,7 +157,7 @@ class WolvesvilleLibrary {
     }
 
     Refresh() {
-        this.files := this.macro.ResourceFiles(true)
+        this.files := this.macro.ResourceFiles()
         this.sampleCounts := []
         labels := []
         selected := 0
@@ -195,20 +195,137 @@ class WolvesvilleLibrary {
             this.name.Value := this.areas[this.regions.Value]
     }
 
-    DeleteImage(*) {
-        if !this.images.Value
-            return this.Report("Chọn ảnh trong danh sách trước khi xóa.")
-        file := this.files[this.images.Value]
-        samples := this.macro.SamplePaths(file)
-        if !samples.Length
-            return this.Report("Tên này chưa có mẫu để xóa.")
-        sample := samples[-1]
+    RenameImage(oldName, newName) {
+        newName := StrLower(RegExReplace(Trim(newName), "\h+", "-"))
+        if newName && !InStr(newName, ".")
+            newName .= ".png"
+        if !RegExMatch(newName, "^[a-z0-9_-]+\.png\z")
+            throw Error("Tên ảnh chỉ dùng chữ không dấu, số, dấu - hoặc _. Có thể bỏ đuôi .png.")
+        if oldName = newName
+            throw Error("Nhập tên ảnh mới.")
+        if RegExMatch(oldName, "i)^vote-(?:[0-9]|1[0-6])\.png\z")
+            throw Error("Mẫu đếm phiếu vote-0.png đến vote-16.png cần giữ tên cố định.")
+        m := this.macro
+        if !m.SamplePaths(oldName).Length
+            throw Error("Ảnh đã chọn chưa có mẫu để đổi tên.")
+        for file in m.ResourceFiles(true)
+            if file = newName
+                throw Error("Tên ảnh “" newName "” đã được dùng.")
+        oldFile := m.resources "\" oldName
+        newFile := m.resources "\" newName
+        variants := m.resources "\Variants\"
+        oldDir := variants SubStr(oldName, 1, -4)
+        newDir := variants SubStr(newName, 1, -4)
+        hasVariants := RegExMatch(oldName, "i)^[a-z0-9_-]+\.png\z") && DirExist(oldDir)
+        if FileExist(newFile) || FileExist(newDir)
+            throw Error("Đã có tệp hoặc thư mục dành cho “" newName "”.")
+        moved := false
         try {
-            FileRecycle(sample.path)
-            this.file.Value := file
-            this.Report(Format("Đã chuyển {} của {} vào Thùng rác. Còn {} mẫu.", sample.label, file, samples.Length - 1))
+            if FileExist(oldFile) {
+                FileMove(oldFile, newFile)
+                moved := true
+            }
+            if hasVariants
+                DirMove(oldDir, newDir)
         } catch as err {
-            this.Report(err.Message)
+            if moved
+                FileMove(newFile, oldFile)
+            throw err
+        }
+        for step in m.steps
+            if step.source = 1 && step.file = oldName
+                step.file := newName
+        for item in m.rules.actions.tx.items
+            if item.source = 1 && item.value = oldName
+                item.value := newName
+        for rule in m.rules.rules
+            for condition in rule.conditions
+                if m.rules.IsImageCondition(condition.kind) && condition.value = oldName
+                    condition.value := newName
+        this.file.Value := newName
+        this.status.Text := "Đã đổi tên ảnh thành “" newName "”."
+    }
+
+    RenameRegion(oldName, newName) {
+        newName := StrLower(RegExReplace(Trim(newName), "\h+", "-"))
+        if !RegExMatch(newName, "^[a-z][a-z0-9_-]{0,39}\z") || newName = "auto"
+            throw Error("Tên vùng cần bắt đầu bằng chữ cái, dài tối đa 40 ký tự, dùng chữ không dấu, số, dấu - hoặc _. Tên auto dành cho chọn ô tự động.")
+        r := this.macro.rules
+        if !r.regions.Has(oldName)
+            throw Error("Vùng đã chọn không còn trong thư viện.")
+        if oldName = newName
+            throw Error("Nhập tên vùng mới.")
+        if r.regions.Has(newName)
+            throw Error("Đã có vùng “" newName "”.")
+        if RegExMatch(oldName, "i)^slot(?:[1-9]|1[0-6])\z")
+            throw Error("Các vùng slot1 đến slot16 dùng để xác định số ô người chơi và cần giữ tên cố định.")
+        for rule in r.rules
+            for condition in rule.conditions
+                if SubStr(condition.region, -1) = "*" {
+                    prefix := SubStr(condition.region, 1, -1)
+                    Loop 16
+                        if oldName = prefix A_Index
+                            throw Error("Vùng đang thuộc bộ “" condition.region "”. Bỏ liên kết bộ vùng này trước khi đổi tên.")
+                }
+        coordinates := []
+        for rule in r.rules
+            if r.programs.Has(rule)
+                for block in rule.program
+                    if block.kind = "action" && block.a {
+                        for property in (block.a = "swipe" ? ["b", "c"] : ["b"]) {
+                            point := r.programs.expressions.Parse(block.%property%)
+                            if point.kind = "p" && point.value = oldName
+                                coordinates.Push([block, property, "@p" StrLen(newName) ":" newName
+                                    SubStr(block.%property%, InStr(block.%property%, ":") + 1 + StrLen(point.value))])
+                        }
+                    }
+        r.regions[newName] := r.regions.Delete(oldName)
+        for step in this.macro.steps {
+            this.ReplaceName(step, "region", oldName, newName)
+            this.ReplaceName(step, "clickRegion", oldName, newName)
+        }
+        for item in r.actions.tx.items
+            this.ReplaceName(item, "region", oldName, newName)
+        for rule in r.rules {
+            this.ReplaceName(rule, "target", oldName, newName)
+            for condition in rule.conditions
+                this.ReplaceName(condition, "region", oldName, newName)
+        }
+        for change in coordinates
+            change[1].%change[2]% := change[3]
+        this.ReplaceName(r.actions, "phaseRegion", oldName, newName)
+        this.ReplaceName(r.actions, "timeRegion", oldName, newName)
+        this.name.Value := newName
+        this.status.Text := "Đã đổi tên vùng thành “" newName "”."
+    }
+
+    ReplaceName(item, property, oldName, newName) {
+        if item.HasOwnProp(property) && item.%property% = oldName
+            item.%property% := newName
+    }
+
+    DeleteImage(file := "") {
+        if !file && !this.images.Value
+            return this.Report("Chọn ảnh trong danh sách trước khi xóa.")
+        if !file
+            file := this.files[this.images.Value]
+        samples := this.macro.SamplePaths(file)
+        count := 0
+        try {
+            for sample in samples {
+                FileRecycle(sample.path)
+                count += 1
+            }
+            this.file.Value := ""
+            note := count ? Format("Đã chuyển {} mẫu của {} vào Thùng rác.", count, file) : "Ảnh này không còn mẫu trên đĩa."
+            for name in this.macro.ResourceFiles(true)
+                if name = file {
+                    note .= " Kịch bản vẫn dùng tên này và cần ảnh thay thế."
+                    break
+                }
+            this.Report(note)
+        } catch as err {
+            this.Report(Format("Đã xóa {}/{} mẫu. {}", count, samples.Length, err.Message))
         }
     }
 
@@ -265,7 +382,7 @@ class WolvesvilleLibrary {
         file := this.ImageName()
         if !file
             return
-        if !this.macro.manager.CheckBinding() || this.macro.manager.hidden {
+        if !this.macro.manager.CheckBinding() || (this.macro.manager.hidden && !this.macro.background) {
             this.status.Text := "Khóa và hiện cửa sổ Wolvesville trước khi quét."
             return
         }
@@ -276,14 +393,17 @@ class WolvesvilleLibrary {
             templates := this.macro.LoadSamples(file)
             if !templates.Length
                 throw Error("Chưa có " file ". Bấm Chụp thêm mẫu để tạo.")
-            WinActivate(hwnd)
-            if !WinWaitActive(hwnd, , 2)
-                throw Error("Không thể đưa cửa sổ Wolvesville ra trước.")
-            Sleep(100)
-            DllCall("dwmapi\DwmFlush", "Int")
+            if !this.macro.background {
+                WinActivate(hwnd)
+                if !WinWaitActive(hwnd, , 2)
+                    throw Error("Không thể đưa cửa sổ Wolvesville ra trước.")
+                Sleep(100)
+                DllCall("dwmapi\DwmFlush", "Int")
+            }
+            client := this.macro.ClientArea(hwnd)
             region := StrLower(Trim(this.name.Value))
-            area := region ? this.macro.rules.ScreenArea(region, this.macro.ClientArea(hwnd))
-                : this.macro.VisibleClient(hwnd)
+            area := region ? this.macro.rules.ScreenArea(region, client)
+                : this.macro.background ? client : this.macro.VisibleClient(hwnd)
             if !area
                 throw Error("Vùng quét chưa được vẽ hoặc cửa sổ đã đổi kích thước.")
             hit := this.macro.Find(hwnd, area, templates)

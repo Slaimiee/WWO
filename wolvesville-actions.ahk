@@ -39,11 +39,12 @@
             this.LoadGroup(IniRead(path, section, "Name", section),
                 Integer(IniRead(path, section, "Enabled", "1")), IniRead(path, section, "Parent", ""),
                 IniRead(path, section, "Receives", IniRead(path, section, "Gate", "")),
-                Integer(IniRead(path, section, "ReceiveMode", "1")), roles, roleRegion)
+                Integer(IniRead(path, section, "ReceiveMode", "1")), roles, roleRegion,
+                Integer(IniRead(path, section, "RoomStage", "0")))
         }
     }
 
-    LoadGroup(name, enabled, parent, selected, mode, legacyRoles, roleRegion) {
+    LoadGroup(name, enabled, parent, selected, mode, legacyRoles, roleRegion, roomStage := 0) {
         receives := selected ? StrSplit(selected, "|") : []
         if legacyRoles {
             signal := "Vai " name
@@ -57,7 +58,7 @@
             receives.Push(signal)
             mode := 2
         }
-        this.groups.Push({name: name, enabled: enabled, parent: parent, receives: receives, receiveMode: mode})
+        this.groups.Push({name: name, enabled: enabled, parent: parent, receives: receives, receiveMode: mode, roomStage: roomStage})
     }
 
     AddLegacySetupGroup() {
@@ -78,6 +79,7 @@
             section := "Group" index
             for key in ["Name", "Enabled", "Parent", "ReceiveMode"]
                 IniWrite(group.%StrLower(key)%, path, section, key)
+            IniWrite(this.RoomStage(group), path, section, "RoomStage")
             names := ""
             for signal in group.receives
                 names .= (names ? "|" : "") signal
@@ -124,6 +126,7 @@
         this.name := WolvesvilleEdit(panel, "x30 y313 w240", "Tên nhóm")
         this.enabled := panel.AddCheckbox("x283 y316 Checked", "Bật nhóm")
         this.parent := panel.AddDropDownList("x30 y354 w375", [])
+        this.roomParent := panel.AddDropDownList("x430 y395 w379", this.RoomParentChoices())
         panel.AddButton("x430 y352 w156", "Quản lý Transmit").OnEvent("Click", (*) => this.ShowTransmit(true))
         panel.AddButton("x30 y395 w108", "+ Nhóm").OnEvent("Click", (*) => this.Select(0))
         panel.AddButton("x147 y395 w108", "Lưu nhóm").OnEvent("Click", ObjBindMethod(this, "Commit"))
@@ -175,9 +178,22 @@
             names.Push(name)
         WolvesvilleFill(this.parent, names)
         this.parent.Choose(this.Find(group.parent) + 1)
+        this.roomParent.Choose(this.RoomStage(group) + 1)
         this.FillReceive(group.receives)
         if !index
             this.list.Modify(0, "-Select")
+    }
+
+    RoomParentChoices() {
+        choices := ["Không gán luồng phòng"]
+        Loop 5
+            choices.Push(this.macro.setup.stages[A_Index])
+        return choices
+    }
+
+    RoomStage(group) {
+        stage := group.HasOwnProp("roomStage") ? group.roomStage : 0
+        return !group.parent && IsInteger(stage) && stage >= 1 && stage <= 5 ? stage : 0
     }
 
     FillReceive(selected) {
@@ -201,6 +217,7 @@
     Commit(*) {
         name := Trim(this.name.Value)
         parent := this.parent.Value > 1 ? this.parent.Text : ""
+        roomStage := Max(0, this.roomParent.Value - 1)
         receives := this.CheckedSignals()
         mode := this.receiveMode.Value
         if mode >= 3
@@ -217,6 +234,8 @@
             found := this.Find(name)
             if !name || InStr(name, "|") || (found && found != this.index)
                 throw Error("Nhập tên nhóm chưa dùng và không chứa dấu |.")
+            if parent && roomStage
+                throw Error("Chọn một cấp cha: Nhóm cha hoặc Luồng phòng cha.")
             if oldName && oldName != name && this.UsedBySetup(oldName)
                 throw Error("Bỏ gán tên nhóm trong Set up trước khi đổi tên.")
             ancestor := parent
@@ -236,7 +255,7 @@
                         throw Error("Receive cần tín hiệu từ một nhóm khác hoặc một Transmit độc lập.")
             }
             group := {name: name, enabled: this.enabled.Value, parent: parent, receives: receives,
-                receiveMode: this.receiveMode.Value}
+                receiveMode: this.receiveMode.Value, roomStage: roomStage}
             groups := this.groups.Clone()
             items := this.tx.items.Clone()
             if this.index {
@@ -282,36 +301,54 @@
     }
 
     Delete(*) {
-        if !this.index
+        if !this.index {
+            this.status.Text := "Chọn nhóm cần xóa."
             return
-        name := this.groups[this.index].name
-        try {
-            if this.UsedBySetup(name)
-                throw Error("Nhóm đang được gán cho một bước Set up.")
-            for group in this.groups
-                if group.parent = name
-                    throw Error("Chuyển nhóm con sang nhóm cha khác trước khi xóa.")
-            for rule in this.rules.rules
-                if rule.group = name
-                    throw Error("Chuyển hoặc xóa luật trong nhóm trước.")
-            for item in this.tx.items
-                if item.owner = name
-                    throw Error("Chuyển hoặc xóa Transmit của nhóm trước.")
-            updated := this.groups.Clone()
-            updated.RemoveAt(this.index)
-            old := this.groups
-            this.groups := updated
-            try this.rules.Save()
-            catch as err {
-                this.groups := old
-                throw err
-            }
-            this.Refresh()
-            this.Select(0)
-            this.status.Text := "Đã xóa " name "."
-        } catch as err {
-            this.status.Text := err.Message
         }
+        selected := this.groups[this.index]
+        name := selected.name
+        parent := selected.parent
+        oldGroups := this.groups
+        oldItems := this.tx.items
+        oldSteps := this.macro.steps
+        try {
+            groups := this.ReassignMembers(oldGroups, "parent", name, parent)
+            if !parent && (roomStage := this.RoomStage(selected))
+                for index, child in oldGroups
+                    if child.parent = name
+                        groups[index].roomStage := roomStage
+            groups.RemoveAt(this.index)
+            rules := this.ReassignMembers(this.rules.rules, "group", name, parent)
+            steps := this.ReassignMembers(oldSteps, "group", name, parent)
+            ; A parent can receive these signals. Keep them independent of that receiver.
+            this.tx.items := this.ReassignMembers(oldItems, "owner", name, "")
+            this.groups := groups
+            this.macro.setup.Save(steps)
+            this.rules.Save(rules)
+        } catch as err {
+            this.groups := oldGroups
+            this.tx.items := oldItems
+            this.macro.setup.steps := this.macro.steps := oldSteps
+            this.status.Text := err.Message
+            return
+        }
+        this.rules.rules := rules
+        this.Select(0)
+        this.Refresh()
+        this.rules.Refresh()
+        this.macro.setup.Refresh()
+        this.status.Text := "Đã xóa nhóm “" name "”. Nhóm con, luật và bước Set up được chuyển lên "
+            (parent ? "nhóm “" parent "”" : "cấp gốc") ". Tín hiệu do nhóm phát được giữ độc lập."
+    }
+
+    ReassignMembers(items, property, from, to) {
+        updated := items.Clone()
+        for index, item in items
+            if item.%property% = from {
+                updated[index] := item.Clone()
+                updated[index].%property% := to
+            }
+        return updated
     }
 
     SaveSettings(*) {
