@@ -23,6 +23,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, Button> controls = new();
     private readonly Dictionary<string, Button> navigation = new();
     private ComboBox? receiveModePicker;
+    private ComboBox? conditionKindPicker;
+    private ComboBox? ruleActionPicker;
     private PipeServerManager? connection;
     private List<string[]> records = [];
     private string page = "control";
@@ -37,7 +39,6 @@ public partial class MainWindow : Window
     private ListBox? monitorLogView;
     private readonly System.Collections.ObjectModel.ObservableCollection<string> monitorEntries = [];
     private string? lastRuntimeNote;
-    private string? lastPhaseNote;
     private TextBlock? boundStatus;
     private TextBlock? macroStatus;
     private TextBlock? liveStatus;
@@ -193,6 +194,8 @@ public partial class MainWindow : Window
             await Task.Delay(12);
         if (closing)
             return;
+        if (connection is not { } worker)
+            return;
         busy = true;
         if (render)
         {
@@ -206,12 +209,13 @@ public partial class MainWindow : Window
         }
         try
         {
-            var response = await connection.RequestAsync(new ScenarioAdapter.Request(request, program));
-            if (closing)
+            var response = await worker.RequestAsync(new ScenarioAdapter.Request(request, program));
+            if (closing || connection != worker)
                 return;
             if (render)
             {
                 records = response;
+                ApplyMonitorSnapshot(response);
                 Render();
             }
             var state = response.FirstOrDefault(row => row[0] == "state");
@@ -222,12 +226,22 @@ public partial class MainWindow : Window
                     ShowNotice(state[14]);
             }
         }
+        catch (OperationCanceledException) when (!closing && connection == worker)
+        {
+            if (hide)
+            {
+                RestoreWindow();
+                startAfterCapture = false;
+            }
+            if (render || hide)
+                ShowNotice("AutoHotkey chưa trả lời yêu cầu. Bạn vẫn có thể bấm Kết thúc để dừng quét.", error: true);
+        }
         catch (Exception ex)
         {
-            if (closing)
+            if (closing || connection != worker)
                 return;
             ShowNotice(ex.Message, error: true);
-            if (ex is System.IO.IOException or OperationCanceledException)
+            if (ex is System.IO.IOException)
             {
                 Connection.Text = "Mất kết nối";
                 heartbeat.Stop();
@@ -269,7 +283,8 @@ public partial class MainWindow : Window
             pause.Content = state[1] == "paused" ? "Tiếp tục" : "Tạm ngưng";
         if (restoringCapture && !capturing)
         {
-            var resume = startAfterCapture && state.Length > 16 && state[16] == "1";
+            var refreshRunChecklist = startAfterCapture;
+            var resume = refreshRunChecklist && state.Length > 16 && state[16] == "1";
             startAfterCapture = false;
             ShowNotice(state[14]);
             RestoreWindow();
@@ -289,8 +304,8 @@ public partial class MainWindow : Window
                 var inspector = records.FirstOrDefault(row => row[0] == "inspector");
                 _ = Dispatcher.InvokeAsync(async () =>
                 {
-                    if (resume && activeTab == "monitor")
-                        await StartMonitoredRun();
+                    if (capturePage == "control" && activeTab == "monitor" && refreshRunChecklist)
+                        await StartMonitoredRun(startWhenReady: resume, captureNote: captureNote);
                     else
                     {
                         if (inspector is not null && inspector[2] != "0" && capturePage is "step" or "transmit" or "rule" or "condition")
@@ -352,12 +367,18 @@ public partial class MainWindow : Window
         ContentPane.Children.Clear();
         inputs.Clear();
         receiveModePicker = null;
+        conditionKindPicker = null;
+        ruleActionPicker = null;
         setInput.Clear();
         lists.Clear();
         controls.Clear();
         inspectorHost = null;
         monitorIndicators = null;
+        monitorSignalIndicators = null;
+        monitorFlow = null;
+        monitorScanStatus = null;
         monitorLogView = null;
+        monitorProblemView = null;
         runChecklist = null;
         boundStatus = macroStatus = liveStatus = null;
         if (page != earlierPage)
@@ -464,7 +485,7 @@ public partial class MainWindow : Window
                 break;
             case "rule":
                 RenderBlocks(withInspector: true);
-                FormCard("Hành động của luật", "name", "group", "action", "target", "after", "mode", "enabled", "once", "skill", "opening", "exclude");
+                FormCard("Hành động của luật", "name", "group", "action", "outputSignal", "target", "after", "mode", "enabled", "once", "skill", "opening", "exclude");
                 var conditions = Card("Các điều kiện");
                 conditions.Children.Add(Table("conditions", 175, "editCondition"));
                 conditions.Children.Add(Buttons(("newCondition", "+ Điều kiện"), ("editCondition", "Sửa"), ("deleteCondition", "Xóa")));
@@ -472,7 +493,7 @@ public partial class MainWindow : Window
                 break;
             case "condition":
                 RenderBlocks(withInspector: true);
-                FormCard("Nhận diện", "kind", "region", "value", "gate", "enabled");
+                FormCard("Nhận diện", "kind", "region", "value", "negated", "gate", "enabled");
                 inspectorHost!.Children.Add(Buttons(("save", "Lưu điều kiện"), ("back", "Quay lại")));
                 break;
             case "blocks":
@@ -579,6 +600,8 @@ public partial class MainWindow : Window
             "receive" => Concepts[1], "payload" => Concepts[2], "gate" => Concepts[3], "stage" => Concepts[6],
             "roomParent" => new HelpNote(label, "Đặt nhóm dưới một giai đoạn trong Luồng phòng. Chọn một cấp cha cho mỗi nhóm.", "Chọn Vào phòng cho nhóm Tạo phòng."),
             "region" => new HelpNote(label, "Chỉ định vùng đã vẽ mà khối cần đọc.", "Chọn vùng phase để đọc tiêu đề pha."),
+            "target" => new HelpNote(label, "Chọn một vùng đã vẽ. Với Bấm ô, auto lấy ô từ kết quả của điều kiện.", "Chọn chatbox cho hành động gửi vào chat."),
+            "mode" when page == "rule" => new HelpNote(label, "OR · Ưu tiên phiếu cao nhất kiểm tra timer trước, rồi chọn ô có phiếu cao nhất hoặc ô đầu tiên khớp ảnh.", "Dùng với Bấm ô và đích auto."),
             "file" => new HelpNote(label, "Ghép khối với ảnh PNG trong Resources.", "Chọn start-game.png cho bước Start Game."),
             _ => new HelpNote(label, "Chỉnh giá trị dùng cho mục đang mở.", $"Chọn hoặc nhập {label.ToLowerInvariant()} rồi lưu mục này.")
         };
@@ -586,8 +609,14 @@ public partial class MainWindow : Window
         if (record[2] == "check")
         {
             var check = new CheckBox { Content = label, IsChecked = value == "1" };
-            inputs[id] = () => check.IsChecked == true ? "1" : "0";
+            inputs[id] = () => check.IsChecked == true && field.Visibility == Visibility.Visible ? "1" : "0";
             field.Children.Add(check);
+            if (id == "negated" && conditionKindPicker is { } picker)
+            {
+                void UpdateNot() => field.Visibility = picker.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+                picker.SelectionChanged += (_, _) => UpdateNot();
+                UpdateNot();
+            }
             return field;
         }
         if (showLabel)
@@ -600,6 +629,10 @@ public partial class MainWindow : Window
                 var choice = new ComboBox { ItemsSource = options, SelectedIndex = int.Parse(value, CultureInfo.InvariantCulture) - 1 };
                 if (page == "groups" && id == "mode")
                     receiveModePicker = choice;
+                if (page == "condition" && id == "kind")
+                    conditionKindPicker = choice;
+                if (page == "rule" && id == "action")
+                    ruleActionPicker = choice;
                 inputs[id] = () => (choice.SelectedIndex + 1).ToString(CultureInfo.InvariantCulture);
                 field.Children.Add(choice);
                 break;
@@ -613,12 +646,24 @@ public partial class MainWindow : Window
                 {
                     "file" => "Ví dụ abc.png", "region" => "Chọn vùng hoặc nhập tên", "gate" or "stop" => "Tên tín hiệu • tùy chọn",
                     "stepReceive" => "Bỏ trống để chạy theo thứ tự",
+                    "target" => "Chọn vùng đã vẽ hoặc nhập tên",
+                    "outputSignal" => "Để trống để phát theo tên luật",
                     _ => "Chọn giá trị hoặc nhập trực tiếp"
                 };
                 var editableFrame = WithCue(editable, editableHint, () => editable.Text, out var updateEditable);
                 editable.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler((_, _) => updateEditable()));
                 editable.SelectionChanged += (_, _) => updateEditable();
                 field.Children.Add(editableFrame);
+                if (id is "target" or "outputSignal" && ruleActionPicker is { } actionPicker)
+                {
+                    void UpdateActionField()
+                    {
+                        var visible = id == "outputSignal" ? actionPicker.SelectedIndex == 1 : actionPicker.SelectedIndex is 0 or 2;
+                        field.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                    }
+                    actionPicker.SelectionChanged += (_, _) => UpdateActionField();
+                    UpdateActionField();
+                }
                 break;
             case "checks":
                 var items = new StackPanel { Margin = new Thickness(10, 5, 8, 5) };
@@ -785,6 +830,8 @@ public partial class MainWindow : Window
             {
                 if (action == "start")
                     await StartMonitoredRun();
+                else if (action == "stop")
+                    await StopMonitoredRun();
                 else
                     await Command(action, ButtonList(action), hide: action is "capture" or "draw" or "test");
             };
@@ -813,5 +860,7 @@ public partial class MainWindow : Window
         Notice.Text = text;
         Notice.Foreground = Brush(error ? "Danger" : "Ink");
         NoticePanel.Visibility = string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+        if (error && activeTab == "monitor")
+            AppendMonitorProblem(text);
     }
 }

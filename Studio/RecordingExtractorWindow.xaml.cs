@@ -31,9 +31,14 @@ public partial class RecordingExtractorWindow : Window
             + (Count > 1 ? $" ×{Count}" : "");
     }
 
+    private sealed record FrameDraft(Int32Rect Crop, Point? Pixel, string PixelColor, int Recognition, string Value,
+        string RegionName, string Name, int Component, int Stage, int StepGroup, int RuleGroup,
+        int RuleTrigger, int ExistingSignal, int RuleAction, string NewSignal, string RuleText);
+
     private readonly PipeServerManager connection;
     private readonly string sessionId;
     private readonly ObservableCollection<TimelineItem> entries = [];
+    private readonly Dictionary<int, FrameDraft> drafts = [];
     private RecordedFrame? frame;
     private BitmapSource? bitmap;
     private Point? dragStart;
@@ -41,6 +46,7 @@ public partial class RecordingExtractorWindow : Window
     private Point? pixel;
     private string pixelColor = "";
     private bool working;
+    private bool restoringDraft;
 
     internal string? LastComponent { get; private set; }
 
@@ -82,13 +88,25 @@ public partial class RecordingExtractorWindow : Window
 
     private void SelectFrame(object sender, SelectionChangedEventArgs args)
     {
-        if (Timeline.SelectedItem is not TimelineItem item)
+        var selected = Timeline.SelectedItems.Cast<TimelineItem>().ToArray();
+        var item = args.AddedItems.OfType<TimelineItem>().LastOrDefault()
+            ?? selected.FirstOrDefault(candidate => candidate.Frame.FrameIndex == frame?.FrameIndex)
+            ?? selected.FirstOrDefault();
+        if (item?.Frame.FrameIndex == frame?.FrameIndex && frame is not null)
+        {
+            UpdateTimelineStatus();
+            return;
+        }
+        if (frame is not null && bitmap is not null)
+            drafts[frame.FrameIndex] = ReadDraft();
+        if (item is null)
         {
             frame = null;
             bitmap = null;
             FrameImage.Source = null;
             ClickMarker.Visibility = DragMarker.Visibility = Selection.Visibility = PixelMarker.Visibility = Visibility.Collapsed;
             CanvasStatus.Text = "Chọn một khung hình trong timeline.";
+            UpdateTimelineStatus();
             return;
         }
         frame = item.Frame;
@@ -110,15 +128,83 @@ public partial class RecordingExtractorWindow : Window
             DragMarker.Y2 = frame.EndY;
             DragMarker.StrokeThickness = diameter / 5;
             DragMarker.Visibility = frame.ActionType == "drag" ? Visibility.Visible : Visibility.Collapsed;
-            var suffix = $"{sessionId[..6]}-{frame.FrameIndex:000}";
-            RegionName.Text = "rec-" + suffix;
-            ComponentName.Text = $"Bước ghi {frame.FrameIndex:000}";
-            pixel = null;
-            PlaceMarker(PixelMarker, 0, 0, false);
-            UpdateRecognition();
-            SuggestRegion(this, new RoutedEventArgs());
+            RestoreDraft(drafts.GetValueOrDefault(frame.FrameIndex) ?? DefaultDraft(frame));
         }
         catch (Exception ex) { Result.Text = ex.Message; bitmap = null; }
+        UpdateTimelineStatus();
+    }
+
+    private FrameDraft DefaultDraft(RecordedFrame source)
+    {
+        var suffix = $"{sessionId[..6]}-{source.FrameIndex:000}";
+        return new(default, null, "", 0, $"rec-{suffix}.png", $"rec-{suffix}", $"Bước ghi {source.FrameIndex:000}",
+            0, 0, StepGroup.Items.Count > 0 ? 0 : -1, 0, 0, ExistingRuleSignal.Items.Count > 0 ? 0 : -1, 0, "", source.Text);
+    }
+
+    private FrameDraft ReadDraft() => new(crop, pixel, pixelColor, Recognition.SelectedIndex, RecognitionValue.Text,
+        RegionName.Text, ComponentName.Text, Component.SelectedIndex, Stage.SelectedIndex, StepGroup.SelectedIndex,
+        RuleGroup.SelectedIndex, RuleTrigger.SelectedIndex, ExistingRuleSignal.SelectedIndex, RuleAction.SelectedIndex,
+        NewRuleSignal.Text, RuleText.Text);
+
+    private void RestoreDraft(FrameDraft draft)
+    {
+        restoringDraft = true;
+        try
+        {
+            pixel = draft.Pixel;
+            pixelColor = draft.PixelColor;
+            Recognition.SelectedIndex = draft.Recognition;
+            RegionName.Text = draft.RegionName;
+            ComponentName.Text = draft.Name;
+            Component.SelectedIndex = draft.Component;
+            Stage.SelectedIndex = draft.Stage;
+            StepGroup.SelectedIndex = draft.StepGroup;
+            RuleGroup.SelectedIndex = draft.RuleGroup;
+            RuleTrigger.SelectedIndex = draft.RuleTrigger;
+            ExistingRuleSignal.SelectedIndex = draft.ExistingSignal;
+            RuleAction.SelectedIndex = draft.RuleAction;
+            NewRuleSignal.Text = draft.NewSignal;
+            RuleText.Text = draft.RuleText;
+            if (draft.Crop.Width > 0)
+                SetCrop(draft.Crop);
+            else
+                SuggestRegion(this, new RoutedEventArgs());
+            UpdateRecognition();
+            RecognitionValue.Text = draft.Value;
+            UpdateStepFields();
+        }
+        finally { restoringDraft = false; }
+    }
+
+    private void UpdateTimelineStatus()
+    {
+        var count = Timeline.SelectedItems.Count;
+        ApplyToSelected.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        EditingFrame.Text = frame is null ? "Chọn một bước để xem." : $"Đang sửa #{frame.FrameIndex:000} · Đã chọn {count} bước";
+    }
+
+    private void ApplySettingsToSelected(object sender, RoutedEventArgs e)
+    {
+        if (working || frame is null || bitmap is null || Timeline.SelectedItems.Count < 2)
+            return;
+        var source = ReadDraft();
+        foreach (var item in Timeline.SelectedItems.Cast<TimelineItem>().Where(item => item.Frame.FrameIndex != frame.FrameIndex))
+        {
+            var target = drafts.GetValueOrDefault(item.Frame.FrameIndex) ?? DefaultDraft(item.Frame);
+            var value = source.Recognition switch
+            {
+                1 => source.Value,
+                _ when source.Recognition == target.Recognition => target.Value,
+                0 => DefaultDraft(item.Frame).Value,
+                _ => ""
+            };
+            drafts[item.Frame.FrameIndex] = target with { Recognition = source.Recognition, Value = value,
+                Component = source.Component, Stage = source.Stage, StepGroup = source.StepGroup, RuleGroup = source.RuleGroup,
+                RuleTrigger = source.RuleTrigger, ExistingSignal = source.ExistingSignal, RuleAction = source.RuleAction,
+                Pixel = source.Recognition == 2 ? target.Pixel : null,
+                PixelColor = source.Recognition == 2 ? target.PixelColor : "" };
+        }
+        Result.Text = $"Đã áp dụng cài đặt chung cho {Timeline.SelectedItems.Count} bước. Bấm Tạo thành phần trên từng bước để lưu vào kịch bản.";
     }
 
     private void DeleteSteps(object sender, RoutedEventArgs e)
@@ -243,7 +329,7 @@ public partial class RecordingExtractorWindow : Window
 
     private void RecognitionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ValueCaption is not null && frame is not null)
+        if (ValueCaption is not null && frame is not null && !restoringDraft)
             UpdateRecognition();
     }
 

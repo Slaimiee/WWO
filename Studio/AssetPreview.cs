@@ -136,6 +136,8 @@ public partial class MainWindow
                 TextWrapping = TextWrapping.Wrap });
             if (allowDelete)
             {
+                if (photo is not null)
+                    card.Children.Add(BlockButton("Tách nền…", () => EditResourceBackground(file, photo)));
                 var remove = BlockButton("× Xóa mẫu", () => Exchange(
                     [["deleteSample", file, sample.Number.ToString(CultureInfo.InvariantCulture)]]));
                 card.Children.Add(remove);

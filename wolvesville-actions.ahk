@@ -425,7 +425,9 @@
         return this.CheckActivation(name, true)
     }
 
-    CheckActivation(name, checkReceive) {
+    CanActivate(name) => this.CheckActivation(name, true, true)
+
+    CheckActivation(name, checkReceive, allowWaiting := false) {
         Loop this.groups.Length {
             if !name
                 return true
@@ -437,7 +439,7 @@
                 return false
             if checkReceive && group.receiveMode = 4
                 return false
-            if checkReceive && group.receiveMode <= 2 && group.receives.Length {
+            if checkReceive && !allowWaiting && group.receiveMode <= 2 && group.receives.Length {
                 matches := 0
                 for signal in group.receives
                     if this.live.Has(signal)
@@ -453,13 +455,21 @@
 
     ParseClock(lines, observed) {
         clock := {phase: "", time: -1, observed: observed}
+        ; Wolvesville displays the countdown alone at night.
+        if lines.Length = 1 && RegExMatch(lines[1], "i)^\s*\d{1,3}\s*s\s*$")
+            return {phase: "Night", time: this.ParseSeconds(lines[1]), observed: observed}
         for line in lines {
-            if !RegExMatch(line, "i)^\s*(Night|Discussion|Voting)\s+time\b\s*(.*)$", &heading)
+            if !RegExMatch(line, "i)^\s*(Night|Discussion|Voting)\b(?:\s+time\b)?\s*(.*)$", &heading)
+                continue
+            remainder := Trim(heading[2], " :-[]`t")
+            seconds := this.ParseSeconds(remainder)
+            if remainder != "" && seconds < 0
                 continue
             if clock.phase && clock.phase != heading[1]
                 return {phase: "", time: -1, observed: observed}
             clock.phase := StrTitle(heading[1])
-            clock.time := this.ParseSeconds(Trim(heading[2], " :-[]"))
+            if seconds >= 0
+                clock.time := seconds
         }
         return clock
     }
@@ -495,7 +505,7 @@
         }
     }
 
-    Report() {
+    Report(includeClock := true) {
         active := ""
         for group in this.groups
             if this.IsActive(group.name)
@@ -504,8 +514,8 @@
         live := ""
         for name, value in this.live
             live .= (live ? ", " : "") name
-        this.macro.liveStatus.Text := "Timer " timer
-            . " | Nhóm " (active ? active : "–") (live ? " | Tín hiệu " live : "") (this.signalError ? " | " this.signalError : "")
+        this.macro.liveStatus.Text := (includeClock ? "Timer " timer " | " : "")
+            . "Nhóm " (active ? active : "–") (live ? " | Tín hiệu " live : "") (this.signalError ? " | " this.signalError : "")
     }
 }
 

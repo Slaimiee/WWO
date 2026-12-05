@@ -335,9 +335,11 @@
 
     Prepare() {
         groups := [[], [], [], [], []]
+        this.groupSteps := []
+        this.completedSteps := Map()
         this.templates := Map()
         for index, step in this.steps {
-            if step.stage = 6 || !this.macro.rules.actions.IsEnabled(step.group)
+            if !this.macro.rules.actions.IsEnabled(step.group) || (step.stage = 6 && !step.group)
                 continue
             if step.region && !this.macro.rules.regions.Has(step.region) {
                 if step.stage > 3
@@ -353,7 +355,10 @@
                 }
                 this.templates[index] := samples
             }
-            groups[step.stage].Push(index)
+            if step.stage = 6
+                this.groupSteps.Push(index)
+            else
+                groups[step.stage].Push(index)
         }
         if groups[2].Length != 1 || !groups[3].Length
             throw Error("Set up cần đúng một bước Bắt đầu trận và ít nhất một bước Sau trận đang bật.")
@@ -364,6 +369,9 @@
         this.after := groups[3][1]
         this.confirm := groups[4].Length ? groups[4][1] : this.start
         this.home := groups[5].Length ? groups[5][1] : 0
+        this.beforeMatch := groups[1].Clone()
+        this.beforeMatch.Push(this.start)
+        this.afterMatch := groups[3]
         this.next := Map()
         route := groups[1].Clone()
         route.Push(this.start)
@@ -375,6 +383,13 @@
     }
 
     Find(index, hwnd, area, client, cache, samples := unset) {
+        this.ScanStep(index, "scanning")
+        found := this.MatchStep(index, hwnd, area, client, cache, samples?)
+        this.ScanStep(index, found ? "matched" : "miss")
+        return found
+    }
+
+    MatchStep(index, hwnd, area, client, cache, samples := unset) {
         step := this.steps[index]
         if step.region {
             area := this.macro.rules.ScreenArea(step.region, client)
@@ -395,29 +410,117 @@
 
     ReceiveName(step) => step.HasOwnProp("receive") ? step.receive : ""
 
+    ScanStep(index, state, detail := "") {
+        step := this.steps[index]
+        if !detail {
+            source := ["Ảnh", "OCR", "Điểm ảnh"][step.source]
+            detail := source " · " (step.region || step.source != 1 ? step.region : "toàn cửa sổ")
+                . " · " (step.source = 1 ? step.file : step.pattern)
+        }
+        this.macro.ScanProgress(step.stage = 6 ? "groupStep" : "flow", index, step.label, state, detail, step.group)
+    }
+
     IsReady(step) {
         actions := this.macro.rules.actions
         receive := this.ReceiveName(step)
         return actions.IsActive(step.group) && (!receive || actions.live.Has(receive))
     }
 
-    FindReadyStep(current, verify, hwnd, area, client, cache) {
-        step := this.steps[current]
-        if this.IsReady(step) && (found := this.Find(current, hwnd, area, client, cache))
-            return {index: current, area: found}
-        if verify || (step.stage != 1 && step.stage != 3)
-            return 0
-        next := current
-        while this.next.Has(next) {
-            next := this.next[next]
-            candidate := this.steps[next]
-            if candidate.stage != step.stage && !(step.stage = 1 && candidate.stage = 2)
-                break
-            if this.ReceiveName(candidate) && this.IsReady(candidate)
-                && (found := this.Find(next, hwnd, area, client, cache))
-                return {index: next, area: found}
+    CanScanStep(index) {
+        step := this.steps[index]
+        if this.IsReady(step)
+            return true
+        if !this.macro.rules.actions.IsActive(step.group)
+            this.ScanStep(index, "waiting", "Nhóm " step.group " chưa bật")
+        else
+            this.ScanStep(index, "waiting", "Chờ tín hiệu " this.ReceiveName(step))
+        return false
+    }
+
+    FindReadyStep(current, verify, hwnd, area, client, cache, checkCurrent := true) {
+        candidates := this.Candidates(current, verify)
+        for gated in [true, false] {
+            for index in candidates {
+                step := this.steps[index]
+                if (!checkCurrent && index = current) || !!this.ReceiveName(step) != gated || !this.CanScanStep(index)
+                    continue
+                if found := this.Find(index, hwnd, area, client, cache)
+                    return {index: index, area: found}
+            }
         }
         return 0
+    }
+
+    Candidates(current, verify) {
+        if verify
+            return current = this.start ? [current] : [current, this.start]
+        result := []
+        for index in (this.steps[current].stage = 3 ? this.afterMatch : this.beforeMatch)
+            if !this.completedSteps.Has(index)
+                result.Push(index)
+        return result
+    }
+
+    FindGroupStep(hwnd, area, client, cache) {
+        for index in this.groupSteps
+            if !this.completedSteps.Has(index) && this.CanScanStep(index)
+                && (found := this.Find(index, hwnd, area, client, cache))
+                return {index: index, area: found}
+        return 0
+    }
+
+    ScanSignals(current, verify) {
+        actions := this.macro.rules.actions
+        scope := Map()
+        scope.CaseSense := "Off"
+        candidates := this.Candidates(current, verify)
+        if verify || this.IsReturning(current) {
+            if !this.home && this.entry != this.start
+                candidates.Push(this.entry)
+            if !verify
+                candidates.Push(this.start)
+        }
+        for index in candidates {
+            step := this.steps[index]
+            if !actions.CanActivate(step.group)
+                continue
+            if receive := this.ReceiveName(step)
+                scope[receive] := true
+            this.AddGroupReceives(scope, step.group)
+        }
+        Loop actions.tx.items.Length + 1 {
+            count := scope.Count
+            for item in actions.tx.items
+                if scope.Has(item.name) && actions.CanActivate(item.owner) {
+                    this.AddGroupReceives(scope, item.owner)
+                    if item.mode = 2 && item.stop
+                        scope[item.stop] := true
+                }
+            if count = scope.Count
+                break
+        }
+        return scope
+    }
+
+    IsReturning(current) {
+        if this.steps[current].stage = 3
+            for index in this.afterMatch
+                if this.completedSteps.Has(index)
+                    return true
+        return false
+    }
+
+    AddGroupReceives(scope, name) {
+        actions := this.macro.rules.actions
+        Loop actions.groups.Length {
+            if !(index := actions.Find(name))
+                break
+            group := actions.groups[index]
+            if group.receiveMode <= 2
+                for signal in group.receives
+                    scope[signal] := true
+            name := group.parent
+        }
     }
 
     ClickMatch(step, hwnd, client, found) {

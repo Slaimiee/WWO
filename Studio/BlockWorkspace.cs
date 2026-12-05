@@ -53,36 +53,61 @@ public partial class MainWindow
                 runtimeSignals.Clear();
                 liveGroups.Clear();
                 recognitionErrors.Clear();
+                monitorScan = null;
+                lastCompletedScan = null;
                 workspaceRunId = update.RunId;
                 workspaceRevision = update.Revision;
             }
             workspacePaused = update.State == "paused";
+            if (workspacePaused)
+            {
+                monitorScan = null;
+                lastCompletedScan = null;
+            }
         }
         else
         {
             if (update.RunId != workspaceRunId || update.Revision != workspaceRevision)
                 return;
+            if (update.Scan is { } scan)
+            {
+                monitorScan = scan;
+                if (scan.Finished)
+                    lastCompletedScan = scan;
+                DrawMonitorIndicators();
+                return;
+            }
             if (update.Type == "EVENT_GROUP_UPDATE")
             {
+                if (update.Sequence <= monitorSnapshotSequence)
+                    return;
+                var wasActive = liveGroups.GetValueOrDefault(update.Key);
                 liveGroups[update.Key] = update.State == "active";
-                AppendMonitorEntry($"Nhóm {update.Key} · {(update.State == "active" ? "bật" : "chờ")}");
+                if (wasActive != (update.State == "active"))
+                    AppendMonitorEntry($"Nhóm {update.Key} · {(update.State == "active" ? "bật" : "chờ")}", throttle: true);
             }
             else if (update.Type == "EVENT_RECOGNITION_DIAGNOSTIC")
             {
                 if (string.IsNullOrEmpty(update.Detail))
                     recognitionErrors.Remove(update.Key);
                 else
+                {
+                    if (recognitionErrors.GetValueOrDefault(update.Key) != update.Detail)
+                        AppendMonitorProblem($"Nhận diện {update.Key} · {update.Detail}");
                     recognitionErrors[update.Key] = update.Detail;
+                }
             }
             else if (update.Type == "EVENT_TX_UPDATE")
             {
+                if (update.Sequence <= monitorSnapshotSequence)
+                    return;
                 var alreadyActive = runtimeSignals.ContainsKey(update.Key);
                 if (update.State == "active")
                     runtimeSignals[update.Key] = update.Detail;
                 else
                     runtimeSignals.Remove(update.Key);
                 if (alreadyActive != (update.State == "active"))
-                    AppendMonitorEntry($"Tín hiệu {update.Key} · {(update.State == "active" ? "phát" : "tắt")}");
+                    AppendMonitorEntry($"Tín hiệu {update.Key} · {(update.State == "active" ? "phát" : "tắt")}", throttle: true);
             }
             else if (update.Type == "EVENT_BLOCK_ACTIVE")
             {
@@ -111,6 +136,8 @@ public partial class MainWindow
         runtimeSignals.Clear();
         liveGroups.Clear();
         recognitionErrors.Clear();
+        monitorScan = null;
+        lastCompletedScan = null;
         RefreshWorkspaceFeedback();
     }
 
@@ -629,7 +656,7 @@ public partial class MainWindow
             {
                 var hasProgram = row[9] != "0";
                 var tile = TrackRuntimeTile(BlockTile(row[2], Details(row[8] == "1" ? "Đang bật" : "Đã tắt", row[5],
-                    hasProgram ? $"{row[9]} khối" : ""), Violet,
+                    hasProgram ? $"{row[9]} khối" : "", row.Length > 11 && row[11].Length > 0 ? $"Tín hiệu · {row[11]}" : ""), Violet,
                     () => BlockCommand("editRule", Index(row)), verb: "Xem luật"), row.Length > 10 ? row[10] : "");
                 ((StackPanel)tile.Child).Children.Add(BlockButton("Ghép khối", () => BlockCommand("editProgram", Index(row))));
                 if (row[5] == "Bấm ô" && !hasProgram)

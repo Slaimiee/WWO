@@ -1,4 +1,4 @@
-﻿#Requires AutoHotkey v2.0
+#Requires AutoHotkey v2.0
 #SingleInstance Off
 #NoTrayIcon
 #Include %A_LineFile%\..\wolvesville-rules.ahk
@@ -27,7 +27,7 @@ studioBridge := WolvesvilleStudioBridge(manager, A_Args[1], manager.studioPid)
 
 #HotIf IsSet(manager) && manager.macro.state != "idle"
 F8::manager.macro.Pause()
-F9::manager.macro.Stop()
+F9::manager.macro.RequestStop()
 #HotIf
 
 #HotIf IsSet(studioBridge) && studioBridge.recorder.active
@@ -318,6 +318,8 @@ class WolvesvilleMacro {
         this.setup := WolvesvilleSetup(this)
         this.steps := this.setup.steps
         this.state := "idle"
+        this.scanning := false
+        this.stopRequested := false
         this.setup.templates := Map()
         this.capture := 0
         this.interval := 450
@@ -447,12 +449,18 @@ class WolvesvilleMacro {
             this.match := 0
             this.homeMatch := 0
             this.matchReady := 0
+            this.startPending := 0
+            this.scanLastStep := ""
+            this.previousImageScan := 0
             this.nextScan := A_TickCount + 600
             this.state := "running"
             this.manager.UpdateControls()
-            this.message.Text := "Đang tìm " this.steps[this.step].label ". F8 tạm ngưng, F9 kết thúc."
-            if !this.background
+            this.message.Text := "Bắt đầu luồng phòng. F8 tạm ngưng, F9 kết thúc."
+            if !this.background {
                 WinActivate(this.manager.bound.hwnd)
+                if !WinWaitActive(this.manager.bound.hwnd, , 2)
+                    throw Error("Không thể đưa cửa sổ đã khóa ra trước. Hãy mở cửa sổ đó và thử lại.")
+            }
             SetTimer(this.poll, this.interval)
         } catch as err {
             this.Stop(err.Message)
@@ -467,6 +475,10 @@ class WolvesvilleMacro {
             this.state := "paused"
             this.match := 0
             this.homeMatch := 0
+            if this.startPending {
+                this.startPending.missing := 0
+                this.startPending.retryAt := A_TickCount + 4000
+            }
             this.rules.ResetScan()
             this.rules.actions.tx.Invalidate()
             this.message.Text := "Đã tạm ngưng ở bước " this.steps[this.step].label ". Bấm F8 để tiếp tục."
@@ -487,6 +499,7 @@ class WolvesvilleMacro {
         SetTimer(this.poll, 0)
         SetTimer(this.startCheck, 0)
         this.state := "idle"
+        this.previousImageScan := 0
         this.setup.templates := Map()
         this.rules.Release()
         this.liveStatus.Text := ""
@@ -494,98 +507,265 @@ class WolvesvilleMacro {
         this.manager.UpdateControls()
     }
 
-    Scan() {
+    RequestStop() {
         Critical()
-        if this.state != "running" || A_TickCount < this.nextScan || !this.manager.CheckBinding()
+        if this.scanning
+            this.stopRequested := true
+        else
+            this.Stop()
+    }
+
+    ScanCheckpoint() {
+        if !this.scanning
             return
+        if A_TickCount - this.lastScanYield >= 25 {
+            this.lastScanYield := A_TickCount
+            Critical("Off")
+            Sleep(-1)
+            Critical()
+        }
+        if this.stopRequested || this.state != "running"
+            throw Error("Đã yêu cầu dừng quét.")
+    }
+
+    Scan() {
+        global studioBridge
+        Critical()
+        if this.scanning || this.state != "running" || A_TickCount < this.nextScan || !this.manager.CheckBinding()
+            return
+        this.scanning := true
+        this.stopRequested := false
+        this.lastScanYield := A_TickCount
+        this.currentImageScan := 0
+        this.scanItems := Map()
+        this.scanFocus := ""
+        this.scanStage := "Luồng phòng"
+        this.lastScanReportAt := 0
+        try this.ScanFrame()
+        catch as err {
+            if !this.stopRequested && this.state = "running"
+                this.Stop("Macro đã dừng do lỗi quét ảnh. " err.Message)
+        } finally {
+            if IsSet(studioBridge)
+                this.PublishScanProgress(true)
+            this.previousImageScan := this.state = "running" && !this.stopRequested ? this.currentImageScan : 0
+            this.currentImageScan := 0
+            this.scanning := false
+            if this.stopRequested {
+                this.stopRequested := false
+                this.Stop()
+            }
+            if IsSet(studioBridge)
+                studioBridge.PublishState()
+        }
+    }
+
+    ScanProgress(kind, id, name, state, detail := "", group := "") {
+        if !this.scanning
+            return
+        key := kind "/" id
+        this.scanItems[key] := {kind: kind, name: name, state: state, detail: detail, group: group}
+        if state = "scanning" {
+            this.scanFocus := key
+            this.PublishScanProgress()
+        } else if this.scanFocus = key
+            this.scanFocus := ""
+    }
+
+    PublishScanProgress(finished := false) {
+        global studioBridge
+        if !IsSet(studioBridge) || (!finished && this.lastScanReportAt && A_TickCount - this.lastScanReportAt < 180)
+            return
+        this.lastScanReportAt := A_TickCount
+        studioBridge.PublishScan({stage: this.scanStage, focus: finished ? "" : this.scanFocus,
+            finished: WolvesvilleJson.Bool(finished), lastStep: this.scanLastStep, items: this.scanItems})
+    }
+
+    ScanFrame() {
         hwnd := this.manager.bound.hwnd
         if !this.background && !WinActive(hwnd) {
+            this.scanStage := "Chờ cửa sổ đã khóa được đưa ra trước"
             this.match := 0
             this.homeMatch := 0
             this.rules.ResetScan()
             this.rules.actions.ClearLive()
-            this.rules.actions.tx.Sample(hwnd, this.ClientArea(hwnd), Map(), 0, 0, true)
-            this.rules.actions.Report()
+            scope := !this.verifying && this.step = this.setup.after ? 0 : this.setup.ScanSignals(this.step, this.verifying)
+            this.rules.actions.tx.Sample(hwnd, this.ClientArea(hwnd), Map(), 0, 0, true, scope)
+            this.rules.actions.Report(!scope)
             this.message.Text := "Đang chờ cửa sổ Wolvesville đã khóa được đưa ra trước."
             return
         }
-        try {
-            client := this.ClientArea(hwnd)
-            area := this.background ? client : this.VisibleClient(hwnd)
-            if !area
-                return
-            cache := Map()
-            if this.step != this.setup.entry && this.RecoverHome(hwnd, area, client, cache)
-                return
-            verifyRoom := this.verifying
-            inMatch := !verifyRoom && this.step = this.setup.after && A_TickCount >= this.matchReady
-                && !this.setup.Find(this.setup.start, hwnd, area, client, cache)
-            if inMatch {
-                this.rules.RefreshSignals(hwnd, client, cache)
-            } else {
-                this.rules.actions.ClearLive()
-                this.rules.actions.tx.Sample(hwnd, client, cache)
-                this.rules.actions.Report()
+        client := this.ClientArea(hwnd)
+        area := this.background ? client : this.VisibleClient(hwnd)
+        if !area {
+            this.scanStage := "Chờ thấy vùng client của cửa sổ"
+            return
+        }
+        cache := Map()
+        if this.setup.home && this.step != this.setup.entry && this.RecoverHome(hwnd, area, client, cache)
+            return
+        if this.startPending {
+            this.scanStage := "Xác nhận đã bắt đầu trận"
+            this.ConfirmStarted(hwnd, area, client, cache)
+            return
+        }
+        verifyRoom := this.verifying
+        returning := this.setup.IsReturning(this.step)
+        inMatch := !verifyRoom && !returning && this.step = this.setup.after && A_TickCount >= this.matchReady
+        this.scanStage := verifyRoom || returning ? "Sau trận · tìm đường về phòng"
+            : inMatch ? "Trong trận"
+            : this.steps[this.step].stage = 3 ? "Sau trận" : "Vào phòng và bắt đầu trận"
+        current := this.steps[this.step]
+        receive := this.setup.ReceiveName(current)
+        checkedCurrent := false
+        result := 0
+        candidates := this.setup.Candidates(this.step, verifyRoom)
+        if inMatch && !current.group && !receive && candidates.Length && this.step = candidates[1] {
+            checkedCurrent := true
+            found := this.setup.Find(this.step, hwnd, area, client, cache)
+            if found
+                result := {index: this.step, area: found}
+        }
+        if inMatch && !result {
+            this.rules.RefreshSignals(hwnd, client, cache)
+        } else if !result {
+            this.rules.actions.ClearLive()
+            scope := this.setup.ScanSignals(this.step, verifyRoom)
+            this.rules.actions.tx.Sample(hwnd, client, cache, 0, 0, false, scope)
+            this.rules.actions.Report(false)
+        }
+        this.ScanCheckpoint()
+        if (verifyRoom || returning) && !this.setup.home {
+            if this.setup.IsReady(this.steps[this.setup.entry]) {
+                if this.RecoverHome(hwnd, area, client, cache)
+                    return
+            } else
+                this.homeMatch := 0
+        }
+        if verifyRoom
+            this.message.Text := "Đã bấm nút về phòng. Đang chờ nhận diện giao diện phòng."
+        else if this.step = this.setup.after
+            this.message.Text := "Đang theo dõi trận. Chờ bước " this.steps[this.step].label "."
+        if !result
+            result := this.setup.FindReadyStep(this.step, verifyRoom, hwnd, area, client, cache, !checkedCurrent)
+        if !result && returning && this.setup.IsReady(this.steps[this.setup.start])
+            && (found := this.setup.Find(this.setup.start, hwnd, area, client, cache)) {
+            verifyRoom := true
+            result := {index: this.setup.start, area: found}
+        }
+        if !result && inMatch
+            result := this.setup.FindGroupStep(hwnd, area, client, cache)
+        if !result {
+            if !verifyRoom
+                this.message.Text := inMatch ? "Đang theo dõi trận và các bước đủ điều kiện."
+                    : "Đang quét các bước đủ điều kiện trong Luồng phòng."
+            this.match := 0
+            if inMatch
+                this.rules.RunFrame(hwnd, client, cache)
+            return
+        }
+        index := result.index
+        found := result.area
+        step := this.steps[index]
+        if index != this.step
+            this.message.Text := "Đã nhận diện bước đủ điều kiện: " step.label "."
+        x := found.x
+        y := found.y
+        fixedStart := index = this.setup.start && step.HasOwnProp("clickRegion")
+        if !this.match || this.match.index != index || (!fixedStart && (Abs(x - this.match.x) > 3 || Abs(y - this.match.y) > 3)) {
+            this.match := {index: index, x: x, y: y, since: A_TickCount}
+            if !verifyRoom && index = this.setup.start {
+                this.setup.ScanStep(index, "waiting", "Đã thấy nút · chờ 1,5 giây")
+                this.message.Text := "Đã thấy Start Game. Đang chờ 1,5 giây trước khi bấm."
+                SetTimer(this.startCheck, -1500)
             }
-            if verifyRoom
-                this.message.Text := "Đã bấm nút về phòng. Đang chờ nhận diện giao diện phòng."
-            else if this.step = this.setup.after
-                this.message.Text := "Đang theo dõi trận. Chờ bước " this.steps[this.step].label "."
-            else
-                this.message.Text := "Đang tìm nút " this.steps[this.step].label "…"
-            current := this.steps[this.step]
-            result := this.setup.FindReadyStep(this.step, verifyRoom, hwnd, area, client, cache)
-            if !result {
-                receive := this.setup.ReceiveName(current)
-                if !this.rules.actions.IsActive(current.group)
-                    this.message.Text := "Đang chờ Receive của nhóm " current.group "."
-                else if receive && !this.rules.actions.live.Has(receive)
-                    this.message.Text := "Bước " current.label " đang chờ Transmit " receive "."
-                this.match := 0
-                if inMatch
-                    this.rules.RunFrame(hwnd, client, cache)
-                return
-            }
-            index := result.index
-            found := result.area
-            step := this.steps[index]
-            if index != this.step
-                this.message.Text := "Transmit " this.setup.ReceiveName(step) " đang khớp. Chuyển tới " step.label "."
-            x := found.x
-            y := found.y
-            if !this.match || this.match.index != index || Abs(x - this.match.x) > 3 || Abs(y - this.match.y) > 3 {
-                this.match := {index: index, x: x, y: y, since: A_TickCount}
-                if !verifyRoom && index = this.setup.start
-                    SetTimer(this.startCheck, -1500)
-                return
-            }
-            if verifyRoom {
-                this.step := this.setup.start
-                this.verifying := false
-                this.match := 0
-                this.rules.ResetRound()
-                this.message.Text := "Đã trở lại phòng. Đang chờ Start Game."
-                return
-            }
-            if index = this.setup.start && A_TickCount - this.match.since < 1500
-                return
-            if !step.wait && !this.setup.ClickMatch(step, hwnd, client, found)
-                return
-            if index = this.setup.start {
-                SetTimer(this.startCheck, 0)
-                this.rules.ResetRound(true)
-                this.matchReady := A_TickCount + 2000
-            }
-            if this.setup.next.Has(index) {
-                this.step := this.setup.next[index]
-            } else {
-                this.step := this.setup.confirm
-                this.verifying := true
-            }
+            return
+        }
+        if verifyRoom {
+            this.setup.ScanStep(index, "done", "Đã nhận diện giao diện phòng")
+            this.step := this.setup.start
+            this.verifying := false
+            this.match := 0
+            this.setup.completedSteps.Clear()
+            this.rules.ResetRound()
+            this.message.Text := "Đã trở lại phòng. Đang chờ Start Game."
+            return
+        }
+        if index = this.setup.start && A_TickCount - this.match.since < 1500 {
+            this.setup.ScanStep(index, "waiting", "Đã thấy nút · chờ 1,5 giây")
+            this.message.Text := "Đã thấy Start Game. Đang chờ 1,5 giây trước khi bấm."
+            return
+        }
+        if !step.wait && !this.setup.ClickMatch(step, hwnd, client, found) {
+            this.setup.ScanStep(index, "error", "Đã nhận diện · chưa bấm được")
+            this.message.Text := "Đã nhận diện " step.label " nhưng chưa bấm được. Kiểm tra vùng bấm và cửa sổ đã khóa."
+            return
+        }
+        if index = this.setup.start {
+            this.scanLastStep := step.label
+            this.setup.ScanStep(index, "done", "Đã bấm · chờ xác nhận chuyển màn hình")
+            SetTimer(this.startCheck, 0)
+            this.startPending := {retryAt: A_TickCount + 4000, attempts: 1, missing: 0}
+            this.message.Text := "Đã gửi thao tác bấm Start Game. Đang xác nhận chuyển màn hình."
+            this.match := 0
+            return
+        }
+        this.setup.completedSteps[index] := true
+        this.scanLastStep := step.label
+        this.setup.ScanStep(index, "done", step.wait ? "Đã xác nhận" : "Đã bấm")
+        this.message.Text := "Đã thực hiện bước " step.label "."
+        if step.stage = 6 {
             this.match := 0
             this.nextScan := A_TickCount + 700
-        } catch as err {
-            this.Stop("Macro đã dừng do lỗi quét ảnh. " err.Message)
+            return
+        }
+        if this.setup.next.Has(index) {
+            this.step := this.setup.next[index]
+        } else {
+            this.step := this.setup.confirm
+            this.verifying := true
+        }
+        this.match := 0
+        this.nextScan := A_TickCount + 700
+    }
+
+    ConfirmStarted(hwnd, area, client, cache) {
+        pending := this.startPending
+        index := this.setup.start
+        found := this.setup.Find(index, hwnd, area, client, cache)
+        if !found {
+            pending.missing += 1
+            this.setup.ScanStep(index, "waiting", "Nút Start đã biến mất · xác nhận chuyển màn hình " pending.missing "/2")
+            if pending.missing < 2
+                return
+            this.startPending := 0
+            this.rules.ResetRound(true)
+            this.setup.completedSteps.Clear()
+            this.step := this.setup.after
+            this.matchReady := this.nextScan := A_TickCount + 700
+            this.message.Text := "Nút Start Game đã biến mất. Đang chuyển sang theo dõi trận."
+            return
+        }
+        pending.missing := 0
+        this.setup.ScanStep(index, "waiting", "Nút Start vẫn còn · đang chờ game chuyển màn hình")
+        if A_TickCount < pending.retryAt
+            return
+        if pending.attempts >= 3 {
+            this.message.Text := "Start Game vẫn còn sau 3 lần bấm. Đang chờ game chuyển màn hình. Kiểm tra vùng bấm hoặc thử chạy thường."
+            return
+        }
+        this.rules.actions.ClearLive()
+        this.rules.actions.tx.Sample(hwnd, client, cache, 0, 0, false, this.setup.ScanSignals(index, false))
+        if !this.setup.IsReady(this.steps[index]) {
+            this.message.Text := "Đang xác nhận chuyển màn hình. Tín hiệu của bước Start Game đang tắt."
+            return
+        }
+        pending.retryAt := A_TickCount + 4000
+        if this.setup.ClickMatch(this.steps[index], hwnd, client, found) {
+            pending.attempts += 1
+            this.message.Text := "Start Game vẫn còn. Đã thử bấm lại lần " pending.attempts "."
+        } else {
+            this.message.Text := "Start Game vẫn còn nhưng chưa bấm lại được. Kiểm tra vùng bấm và cửa sổ đã khóa."
         }
     }
 
@@ -595,6 +775,28 @@ class WolvesvilleMacro {
         if this.background {
             client := this.ClientArea(hwnd)
             frame := this.BackgroundFrame(hwnd, client, IsSet(cache) ? cache : Map())
+            if this.scanning && (!this.currentImageScan || this.currentImageScan.frame == frame) {
+                if !this.currentImageScan
+                    this.currentImageScan := {frame: frame, matches: Map(), unchanged: Map()}
+                scan := this.currentImageScan
+                region := Format("{}|{}|{}|{}|{}|{}", area.x - client.x, area.y - client.y,
+                    area.w, area.h, area.HasOwnProp("sx") ? area.sx : 1, area.HasOwnProp("sy") ? area.sy : 1)
+                previous := this.previousImageScan
+                results := scan.matches
+                if !results.Has(templates)
+                    results[templates] := Map()
+                matches := results[templates]
+                if matches.Has(region)
+                    return this.ImagePosition(matches[region], client)
+                if previous && previous.matches.Has(templates) && previous.matches[templates].Has(region) {
+                    if !scan.unchanged.Has(region)
+                        scan.unchanged[region] := frame.SamePixels(previous.frame, area.x - client.x, area.y - client.y, area.w, area.h)
+                    if scan.unchanged[region] {
+                        matches[region] := previous.matches[templates][region]
+                        return this.ImagePosition(matches[region], client)
+                    }
+                }
+            }
         }
         sx := area.HasOwnProp("sx") ? area.sx : 1
         sy := area.HasOwnProp("sy") ? area.sy : 1
@@ -602,6 +804,7 @@ class WolvesvilleMacro {
         ; Try the calibrated size for all variants before trying object size changes.
         for ratio in [1, 0.95, 1.05, 0.9, 1.1, 0.8, 1.2] {
             for sample in templates {
+                this.ScanCheckpoint()
                 if !this.background && !WinActive(hwnd)
                     return 0
                 original := sample.bitmap
@@ -616,9 +819,21 @@ class WolvesvilleMacro {
                 sizes[key] := true
                 bitmap := this.ScaledSample(sample, w, h)
                 if this.background {
-                    hit := frame.FindPixels(bitmap, area.x - client.x, area.y - client.y, area.w, area.h, this.tolerance)
-                    if hit
-                        return {x: client.x + hit.x, y: client.y + hit.y, w: w, h: h, label: sample.label}
+                    hit := frame.FindPixels(bitmap, area.x - client.x, area.y - client.y, area.w, area.h, this.tolerance, ObjBindMethod(this, "ScanCheckpoint"))
+                    if hit {
+                        match := {x: hit.x, y: hit.y, w: w, h: h, label: sample.label}
+                        if IsSet(matches)
+                            matches[region] := match
+                        return this.ImagePosition(match, client)
+                    }
+                    continue
+                }
+                if bitmap.HasOwnProp("masked") {
+                    if !IsSet(visible)
+                        visible := ScreenBitmap.Copy(area.w, area.h, area.x, area.y)
+                    hit := visible.FindPixels(bitmap, 0, 0, area.w, area.h, this.tolerance, ObjBindMethod(this, "ScanCheckpoint"))
+                    if hit && WinActive(hwnd) && this.OwnsArea(hwnd, area.x + hit.x, area.y + hit.y, w, h)
+                        return {x: area.x + hit.x, y: area.y + hit.y, w: w, h: h, label: sample.label}
                     continue
                 }
                 if ImageSearch(&x, &y, area.x, area.y, area.x + area.w - 1, area.y + area.h - 1,
@@ -627,8 +842,13 @@ class WolvesvilleMacro {
                     return {x: x, y: y, w: w, h: h, label: sample.label}
             }
         }
+        if IsSet(matches)
+            matches[region] := 0
         return 0
     }
+
+    ImagePosition(match, client) => match
+        ? {x: client.x + match.x, y: client.y + match.y, w: match.w, h: match.h, label: match.label} : 0
 
     ScaledSample(sample, w, h) {
         original := sample.bitmap
@@ -640,7 +860,10 @@ class WolvesvilleMacro {
         if !sample.scaled.Has(key) {
             if sample.scaled.Count >= 14
                 sample.scaled.Clear()
-            sample.scaled[key] := ScreenBitmap.Copy(w, h, 0, 0, original.handle, original.w, original.h)
+            scaled := ScreenBitmap.Copy(w, h, 0, 0, original.handle, original.w, original.h)
+            if original.HasOwnProp("masked")
+                scaled.ScaleMask(original)
+            sample.scaled[key] := scaled
         }
         return sample.scaled[key]
     }
@@ -659,6 +882,7 @@ class WolvesvilleMacro {
     }
 
     ClickTarget(hwnd, x, y) {
+        this.ScanCheckpoint()
         if !this.manager.CheckBinding() || this.manager.bound.hwnd != hwnd
             return false
         if this.background {
@@ -707,6 +931,8 @@ class WolvesvilleMacro {
         if A_TickCount - this.homeMatch >= 1000 {
             this.step := this.setup.entry
             this.verifying := false
+            this.startPending := 0
+            this.setup.completedSteps.Clear()
             this.match := 0
             this.homeMatch := 0
             SetTimer(this.startCheck, 0)
@@ -807,7 +1033,10 @@ class WolvesvilleMacro {
     LoadSamples(file) {
         samples := []
         for sample in this.SamplePaths(file) {
-            try bitmap := ScreenBitmap.FromHandle(LoadPicture(sample.path))
+            try {
+                bitmap := ScreenBitmap.FromHandle(LoadPicture(sample.path))
+                bitmap.LoadMask(sample.path)
+            }
             catch {
                 throw Error("Không đọc được " file " (" sample.label ").")
             }
@@ -1054,7 +1283,7 @@ class ScreenBitmap {
         return ScreenBitmap(handle, NumGet(info, 4, "Int"), NumGet(info, 8, "Int"))
     }
 
-    static Copy(width, height, x, y, sourceBitmap := 0, sourceWidth := 0, sourceHeight := 0, hwnd := 0) {
+    static Copy(width, height, x, y, sourceBitmap := 0, sourceWidth := 0, sourceHeight := 0, hwnd := 0, padding := 0, fill := 0, copies := 1) {
         desktop := DllCall("GetDC", "Ptr", 0, "Ptr")
         if !desktop
             throw OSError()
@@ -1070,7 +1299,9 @@ class ScreenBitmap {
                     throw OSError()
             }
             destination := DllCall("gdi32\CreateCompatibleDC", "Ptr", desktop, "Ptr")
-            bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", desktop, "Int", width, "Int", height, "Ptr")
+            totalWidth := width * copies + (copies - 1) * 8 + padding * 2
+            totalHeight := height + padding * 2
+            bitmap := DllCall("gdi32\CreateCompatibleBitmap", "Ptr", desktop, "Int", totalWidth, "Int", totalHeight, "Ptr")
             if !destination || !bitmap
                 throw OSError()
             previousDestination := DllCall("gdi32\SelectObject", "Ptr", destination, "Ptr", bitmap, "Ptr")
@@ -1081,15 +1312,30 @@ class ScreenBitmap {
                 DllCall("gdi32\PatBlt", "Ptr", destination, "Int", 0, "Int", 0, "Int", width, "Int", height, "UInt", 0x00000042)
                 ok := DllCall("user32\PrintWindow", "Ptr", hwnd, "Ptr", destination, "UInt", 3, "Int")
             } else if sourceWidth && sourceHeight {
+                if padding {
+                    bounds := Buffer(16, 0)
+                    NumPut("Int", totalWidth, "Int", totalHeight, bounds, 8)
+                    color := ((fill & 255) << 16) | (fill & 0xFF00) | (fill >> 16)
+                    brush := DllCall("gdi32\CreateSolidBrush", "UInt", color, "Ptr")
+                    if !brush
+                        throw OSError()
+                    try DllCall("user32\FillRect", "Ptr", destination, "Ptr", bounds, "Ptr", brush, "Int")
+                    finally DllCall("gdi32\DeleteObject", "Ptr", brush)
+                }
                 DllCall("gdi32\SetStretchBltMode", "Ptr", destination, "Int", 4)
-                ok := DllCall("gdi32\StretchBlt", "Ptr", destination, "Int", 0, "Int", 0, "Int", width, "Int", height,
-                    "Ptr", source, "Int", x, "Int", y, "Int", sourceWidth, "Int", sourceHeight, "UInt", 0x00CC0020, "Int")
+                Loop copies {
+                    offset := padding + (A_Index - 1) * (width + 8)
+                    ok := DllCall("gdi32\StretchBlt", "Ptr", destination, "Int", offset, "Int", padding, "Int", width, "Int", height,
+                        "Ptr", source, "Int", x, "Int", y, "Int", sourceWidth, "Int", sourceHeight, "UInt", 0x00CC0020, "Int")
+                    if !ok
+                        break
+                }
             } else
                 ok := DllCall("gdi32\BitBlt", "Ptr", destination, "Int", 0, "Int", 0,
                     "Int", width, "Int", height, "Ptr", source, "Int", x, "Int", y, "UInt", 0x00CC0020, "Int")
             if !ok
                 throw OSError()
-            result := ScreenBitmap(bitmap, width, height)
+            result := ScreenBitmap(bitmap, totalWidth, totalHeight)
             bitmap := 0
             return result
         } finally {
@@ -1126,6 +1372,65 @@ class ScreenBitmap {
 
     ColorAt(x, y) => NumGet(this.Pixels(), 4 * (y * this.w + x), "UInt") & 0xFFFFFF
 
+    LoadMask(path) {
+        input := Buffer(A_PtrSize = 8 ? 24 : 16, 0)
+        NumPut("UInt", 1, input)
+        token := image := 0
+        library := DllCall("LoadLibraryW", "WStr", "gdiplus.dll", "Ptr")
+        if !library
+            throw OSError()
+        try {
+            if DllCall("gdiplus\GdiplusStartup", "Ptr*", &token, "Ptr", input, "Ptr", 0, "Int")
+                || DllCall("gdiplus\GdipCreateBitmapFromFile", "WStr", path, "Ptr*", &image, "Int")
+                throw Error("Không đọc được vùng trong suốt của ảnh PNG.")
+            flags := 0
+            DllCall("gdiplus\GdipGetImageFlags", "Ptr", image, "UInt*", &flags, "Int")
+            if !(flags & 6)
+                return
+            rect := Buffer(16, 0)
+            NumPut("Int", this.w, "Int", this.h, rect, 8)
+            data := Buffer(16 + A_PtrSize * 2, 0)
+            if DllCall("gdiplus\GdipBitmapLockBits", "Ptr", image, "Ptr", rect, "UInt", 1, "Int", 0x26200A, "Ptr", data, "Int")
+                throw Error("Không đọc được điểm ảnh PNG.")
+            try {
+                stride := NumGet(data, 8, "Int"), start := NumGet(data, 16, "Ptr")
+                pixels := Buffer(this.w * this.h * 4)
+                Loop this.h
+                    DllCall("ntdll\RtlMoveMemory", "Ptr", pixels.Ptr + (A_Index - 1) * this.w * 4,
+                        "Ptr", start + (A_Index - 1) * stride, "UPtr", this.w * 4)
+                Loop this.w * this.h {
+                    if NumGet(pixels, (A_Index - 1) * 4 + 3, "UChar") < 128 {
+                        this.masked := true
+                        this.pixelBuffer := pixels
+                        break
+                    }
+                }
+            } finally DllCall("gdiplus\GdipBitmapUnlockBits", "Ptr", image, "Ptr", data, "Int")
+        } finally {
+            if image
+                DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
+            if token
+                DllCall("gdiplus\GdiplusShutdown", "Ptr", token)
+            DllCall("FreeLibrary", "Ptr", library)
+        }
+    }
+
+    ScaleMask(original) {
+        pixels := Buffer(this.w * this.h * 4)
+        reference := original.Pixels()
+        Loop this.h {
+            row := A_Index - 1
+            offset := (row * original.h // this.h) * original.w
+            Loop this.w {
+                col := A_Index - 1
+                color := NumGet(reference, (offset + col * original.w // this.w) * 4, "UInt")
+                NumPut("UInt", color, pixels, (row * this.w + col) * 4)
+            }
+        }
+        this.masked := true
+        this.pixelBuffer := pixels
+    }
+
     IsFlat(color) {
         Loop 9 {
             y := (A_Index - 1) * (this.h - 1) // 8
@@ -1136,36 +1441,178 @@ class ScreenBitmap {
         return true
     }
 
-    FindPixels(sample, x, y, w, h, tolerance) {
+    FindPixels(sample, x, y, w, h, tolerance, checkpoint := 0) {
         left := Max(0, x), top := Max(0, y)
         right := Min(this.w, x + w) - sample.w
         bottom := Min(this.h, y + h) - sample.h
+        if right < left || bottom < top
+            return 0
         pixels := this.Pixels(), reference := sample.Pixels()
-        centerX := sample.w // 2, centerY := sample.h // 2
-        anchors := [[centerX, centerY], [sample.w - 1, sample.h - 1], [0, 0]]
-        for anchor in anchors
-            anchor.Push(sample.ColorAt(anchor[1], anchor[2]))
-        Loop Max(0, bottom - top + 1) {
+        masked := sample.HasOwnProp("masked")
+        anchors := sample.MatchAnchors()
+        if !anchors.Length
+            return 0
+        width := Min(this.w, x + w) - left
+        height := Min(this.h, y + h) - top
+        flat := this.UniformArea(left, top, width, height)
+        ; All candidate offsets in a solid area have the same result.
+        if flat >= 0
+            return this.PixelsMatch(pixels, reference, left, top, sample.w, sample.h, tolerance, masked)
+                ? {x: left, y: top} : 0
+        palette := this.SmallPalette(left, top, width, height, checkpoint)
+        if palette {
+            for anchor in anchors {
+                present := false
+                for color in palette
+                    if ScreenBitmap.ColorsMatch(color, anchor[3], tolerance) {
+                        present := true
+                        break
+                    }
+                if !present
+                    return 0
+            }
+        }
+        first := anchors[1]
+        minBlue := Max(0, (first[3] & 255) - tolerance)
+        maxBlue := Min(255, (first[3] & 255) + tolerance)
+        columns := right - left + 1
+        Loop bottom - top + 1 {
+            if checkpoint
+                checkpoint.Call()
             row := top + A_Index - 1
-            Loop Max(0, right - left + 1) {
+            offset := 4 * ((row + first[2]) * this.w + left + first[1])
+            Loop columns {
+                color := NumGet(pixels, offset, "UInt")
+                offset += 4
+                blue := color & 255
+                if blue < minBlue || blue > maxBlue || !ScreenBitmap.ColorsMatch(color, first[3], tolerance)
+                    continue
                 col := left + A_Index - 1
-                for anchor in anchors
+                for index, anchor in anchors {
+                    if index = 1
+                        continue
                     if !ScreenBitmap.ColorsMatch(NumGet(pixels, 4 * ((row + anchor[2]) * this.w + col + anchor[1]), "UInt"),
                         anchor[3], tolerance)
                         continue 2
-                if this.PixelsMatch(pixels, reference, col, row, sample.w, sample.h, tolerance)
+                }
+                if this.PixelsMatch(pixels, reference, col, row, sample.w, sample.h, tolerance, masked)
                     return {x: col, y: row}
             }
         }
         return 0
     }
 
-    PixelsMatch(pixels, reference, col, row, w, h, tolerance) {
+    MatchAnchors() {
+        if this.HasOwnProp("anchors")
+            return this.anchors
+        sample := this
+        centerX := sample.w // 2, centerY := sample.h // 2
+        anchors := [[centerX, centerY], [sample.w - 1, sample.h - 1], [0, 0]]
+        if sample.HasOwnProp("masked") {
+            reference := sample.Pixels()
+            anchors := []
+            Loop sample.w * sample.h {
+                index := A_Index - 1
+                color := NumGet(reference, index * 4, "UInt")
+                if color >> 24 >= 128 {
+                    anchors.Push([Mod(index, sample.w), index // sample.w, color])
+                    if anchors.Length = 3
+                        break
+                }
+            }
+        } else {
+            for anchor in anchors
+                anchor.Push(sample.ColorAt(anchor[1], anchor[2]))
+            color := anchors[3][3]
+            best := 0
+            Loop 9 {
+                y := (A_Index - 1) * (sample.h - 1) // 8
+                Loop 9 {
+                    x := (A_Index - 1) * (sample.w - 1) // 8
+                    candidate := sample.ColorAt(x, y)
+                    distance := Abs((candidate & 255) - (color & 255))
+                        + Abs(((candidate >> 8) & 255) - ((color >> 8) & 255))
+                        + Abs((candidate >> 16) - (color >> 16))
+                    if distance > best {
+                        best := distance
+                        strongest := [x, y, candidate]
+                    }
+                }
+            }
+            if best
+                anchors.InsertAt(1, strongest)
+        }
+        return this.anchors := anchors
+    }
+
+    SamePixels(other, x, y, w, h) {
+        if this.w != other.w || this.h != other.h || x < 0 || y < 0 || x + w > this.w || y + h > this.h
+            return false
+        a := this.Pixels(), b := other.Pixels()
+        stride := this.w * 4
+        offset := y * stride + x * 4
+        Loop h {
+            if DllCall("msvcrt\memcmp", "Ptr", a.Ptr + offset, "Ptr", b.Ptr + offset, "UPtr", w * 4, "CDecl Int")
+                return false
+            offset += stride
+        }
+        return true
+    }
+
+    UniformArea(x, y, w, h) {
+        if w < 1 || h < 1
+            return -1
+        if !this.HasOwnProp("uniformAreas")
+            this.uniformAreas := Map()
+        key := Format("{}|{}|{}|{}", x, y, w, h)
+        if this.uniformAreas.Has(key)
+            return this.uniformAreas[key]
+        pixels := this.Pixels()
+        stride := this.w * 4
+        start := pixels.Ptr + y * stride + x * 4
+        if w > 1 && DllCall("msvcrt\memcmp", "Ptr", start, "Ptr", start + 4, "UPtr", (w - 1) * 4, "CDecl Int")
+            return this.uniformAreas[key] := -1
+        row := start
+        Loop h - 1 {
+            row += stride
+            if DllCall("msvcrt\memcmp", "Ptr", start, "Ptr", row, "UPtr", w * 4, "CDecl Int")
+                return this.uniformAreas[key] := -1
+        }
+        return this.uniformAreas[key] := this.ColorAt(x, y)
+    }
+
+    SmallPalette(x, y, w, h, checkpoint) {
+        if !this.HasOwnProp("areaPalettes")
+            this.areaPalettes := Map()
+        key := Format("{}|{}|{}|{}", x, y, w, h)
+        if this.areaPalettes.Has(key)
+            return this.areaPalettes[key]
+        colors := Map()
+        pixels := this.Pixels()
+        Loop h {
+            if checkpoint
+                checkpoint.Call()
+            offset := 4 * ((y + A_Index - 1) * this.w + x)
+            Loop w {
+                color := NumGet(pixels, offset, "UInt") & 0xFFFFFF
+                if !colors.Has(color) {
+                    colors[color] := true
+                    if colors.Count > 128
+                        return this.areaPalettes[key] := 0
+                }
+                offset += 4
+            }
+        }
+        return this.areaPalettes[key] := colors
+    }
+
+    PixelsMatch(pixels, reference, col, row, w, h, tolerance, masked) {
         Loop h {
             current := ((row + A_Index - 1) * this.w + col) * 4
             expected := (A_Index - 1) * w * 4
             Loop w {
-                if !ScreenBitmap.ColorsMatch(NumGet(pixels, current, "UInt"), NumGet(reference, expected, "UInt"), tolerance)
+                color := NumGet(reference, expected, "UInt")
+                if (!masked || color >> 24 >= 128) && !ScreenBitmap.ColorsMatch(NumGet(pixels, current, "UInt"), color, tolerance)
                     return false
                 current += 4, expected += 4
             }

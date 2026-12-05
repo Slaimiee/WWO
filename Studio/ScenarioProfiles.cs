@@ -24,6 +24,9 @@ public partial class MainWindow
             return;
         }
         connection = worker;
+        workspaceSequence = 0;
+        monitorSnapshotSequence = -1;
+        ClearWorkspaceFeedback();
         defaultProfile ??= worker.ProfileDirectory;
         selectedProfile = directory;
         worker.EventReceived += message => Dispatcher.BeginInvoke(async () =>
@@ -100,6 +103,9 @@ public partial class MainWindow
             previous?.Dispose();
             selectedProfile = path;
             monitorEntries.Clear();
+            monitorProblems.Clear();
+            recentMonitorEntries.Clear();
+            lastMonitorProblem = lastRuntimeNote = null;
             ClearWorkspaceFeedback();
         }
         catch (Exception ex)

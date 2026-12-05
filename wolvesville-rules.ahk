@@ -12,7 +12,7 @@
         this.ocr := 0
         this.types := ["Ảnh", "Ảnh ban ngày", "OCR khớp biểu thức", "Chat M/số", "Đồng hồ > 5 giây",
             "Timer chung", "Tín hiệu đang đúng", "Phiếu cao nhất", "Danh sách ô có ảnh", "Điểm ảnh RGB", "Mẫu FindText v2"]
-        this.modes := ["AND", "OR", "XOR"]
+        this.modes := ["AND", "OR", "XOR", "OR · Ưu tiên phiếu cao nhất"]
         this.actionTypes := ["Bấm ô", "Phát tín hiệu", "Gửi số ô vào chat", "Chạy khối"]
         this.actions := WolvesvilleActions(this)
         this.programs := WolvesvillePrograms(this)
@@ -103,6 +103,7 @@
         this.action.Choose(rule.action)
         this.ruleEnabled.Value := rule.enabled
         this.target.Value := rule.target
+        this.outputSignal.Value := rule.HasOwnProp("outputSignal") ? rule.outputSignal : ""
         this.after.Value := rule.after
         this.once.Value := rule.once
         this.skill.Value := rule.skill
@@ -125,6 +126,7 @@
         this.action := editor.AddDropDownList("x211 y181 w165 Choose1", this.actionTypes)
         editor.AddText("x30 y219", "Ô bấm hoặc vùng chat")
         this.target := WolvesvilleEdit(editor, "x30 y242 w346", "Ví dụ auto, slot7 hoặc chatbox")
+        this.outputSignal := WolvesvilleEdit(editor, "x407 y440 w300", "Để trống để phát theo tên luật")
         editor.AddText("x30 y281", "Chạy sau luật khác")
         this.after := WolvesvilleEdit(editor, "x30 y304 w346", "Tên luật trước đó • tùy chọn")
         this.ruleEnabled := editor.AddCheckbox("x30 y347", "Bật luật")
@@ -167,7 +169,7 @@
     RefreshConditions() {
         this.conditionsList.Delete()
         for condition in this.draft
-            this.conditionsList.Add("", (condition.enabled ? "" : "[Tắt] ") this.types[condition.kind], condition.region,
+            this.conditionsList.Add("", (condition.enabled ? "" : "[Tắt] ") (this.IsNegated(condition) ? "NOT · " : "") this.types[condition.kind], condition.region,
                 condition.value (condition.gate ? " | Khi: " condition.gate : ""))
     }
 
@@ -184,6 +186,7 @@
         this.conditionValue.Value := condition.value
         this.conditionGate.Value := condition.gate
         this.conditionEnabled.Value := condition.enabled
+        this.conditionNot.Value := this.IsNegated(condition) ? 1 : 0
         this.ShowPane(this.conditionPane)
         this.ConditionHint()
     }
@@ -201,6 +204,7 @@
         panel.AddText("x30 y284", "Chỉ xét khi tín hiệu đang đúng")
         this.conditionGate := WolvesvilleEdit(panel, "x30 y306 w362", "Tên tín hiệu • tùy chọn")
         this.conditionEnabled := panel.AddCheckbox("x30 y349 Checked", "Bật điều kiện")
+        this.conditionNot := panel.AddCheckbox("x220 y349", "NOT · Không thấy ảnh")
         this.hint := panel.AddText("x30 y383 w362 r5", "")
         this.pickerTitle := panel.AddText("x421 y98 w388", "Chọn nhanh ảnh PNG")
         this.valuePicker := panel.AddListBox("x421 y120 w388 h140", [])
@@ -300,6 +304,8 @@
             if (kind = 8 || kind = 9) && !wildcard
                 throw Error("Cần vùng có dấu *, ví dụ vote* hoặc icon*.")
             condition := {kind: kind, region: region, value: value, enabled: this.conditionEnabled.Value, gate: gate}
+            if kind = 1 && this.conditionNot.Value
+                condition.negated := 1
             if index
                 this.draft[index] := condition
             else
@@ -331,12 +337,16 @@
         after := Trim(this.after.Value)
         action := this.action.Value
         group := this.group.Text
+        output := action = 2 ? Trim(this.outputSignal.Value) : ""
+        signal := output ? output : name
         try {
             if !name || !this.draft.Length
                 throw Error("Nhập tên luật và thêm ít nhất một điều kiện.")
             if this.actions.tx.Has(name)
                 throw Error("Tên này đã dùng cho một Transmit.")
-            if action = 2 && this.actions.GroupReceives(group, name)
+            if action = 2 && (StrLen(signal) > 120 || InStr(signal, "|"))
+                throw Error("Tên tín hiệu tối đa 120 ký tự và không chứa dấu |.")
+            if action = 2 && this.actions.GroupReceives(group, signal)
                 throw Error("Tín hiệu kích hoạt nhóm phải được phát từ một nhóm khác.")
             if action = 1 && target != "auto" && !this.regions.Has(target) && !RegExMatch(target, "^slot(?:[1-9]|1[0-6])$")
                 throw Error("Chọn vùng bấm đã vẽ hoặc đích auto.")
@@ -344,6 +354,8 @@
                 throw Error("Vẽ vùng ô nhập chat (ví dụ chatbox) rồi nhập tên vùng đó.")
             if this.skill.Value && action != 1
                 throw Error("Kỹ năng ban ngày cần hành động Bấm ô.")
+            if this.mode.Value = 4 && (action != 1 || target != "auto")
+                throw Error("OR ưu tiên ô cần hành động Bấm ô với đích auto.")
             dependency := false
             for row, existing in this.rules {
                 if row = index
@@ -359,14 +371,21 @@
                 throw Error("Hãy chọn luật trước để biết ô nào cần bỏ qua.")
             if index && this.rules[index].name != name && this.HasDependent(this.rules[index].name)
                 throw Error("Gỡ liên kết của luật phụ thuộc trước khi đổi tên.")
-            if index && this.rules[index].action = 2 && action != 2 && this.HasDependent(this.rules[index].name)
-                throw Error("Gỡ liên kết của luật phụ thuộc trước khi đổi loại tín hiệu.")
+            if index && this.rules[index].action = 2 {
+                previousSignal := this.RuleSignalName(this.rules[index])
+                if (action != 2 || previousSignal != signal) && this.HasDependent(previousSignal)
+                    && !this.actions.tx.Has(previousSignal)
+                    throw Error("Gỡ liên kết đang dùng tín hiệu cũ trước khi đổi tín hiệu phát.")
+            }
             if this.ruleEnabled.Value
                 this.ValidateConditions(this.draft, this.skill.Value, target, action)
+            this.ImageExclusions(this.draft, this.mode.Value)
             rule := {name: name, mode: this.mode.Value, target: target, after: after,
                 once: this.once.Value, skill: this.skill.Value, opening: this.opening.Value,
                 exclude: this.exclude.Value, group: group, action: action,
                 enabled: this.ruleEnabled.Value, conditions: this.draft}
+            if output
+                rule.outputSignal := output
             if index && this.rules[index].HasOwnProp("id")
                 rule.id := this.rules[index].id
             if index && this.programs.Has(this.rules[index])
@@ -434,21 +453,27 @@
 
     IsRuleSignal(name, group := "") {
         for rule in this.rules
-            if rule.name = name && rule.action = 2 && (!group || rule.group = group)
+            if rule.action = 2 && this.RuleSignalName(rule) = name && (!group || rule.group = group)
                 return true
         return false
     }
 
+    RuleSignalName(rule) => rule.HasOwnProp("outputSignal") && rule.outputSignal ? rule.outputSignal : rule.name
+
     SignalNames() {
-        names := []
+        names := Map()
+        names.CaseSense := "Off"
         for item in this.actions.tx.items
-            names.Push(item.name)
+            names[item.name] := true
         for rule in this.rules
             if rule.action = 2
-                names.Push(rule.name)
+                names[this.RuleSignalName(rule)] := true
         for signal in this.ProgramSignalNames()
-            names.Push(signal)
-        return names
+            names[signal] := true
+        result := []
+        for name in names
+            result.Push(name)
+        return result
     }
 
     ProgramSignalNames() {
@@ -469,10 +494,48 @@
         return kind <= 2 || kind = 9
     }
 
+    IsNegated(condition) => condition.kind = 1 && condition.HasOwnProp("negated") && condition.negated
+
+    ImageExclusions(conditions, mode) {
+        filters := Map()
+        filters.CaseSense := "Off"
+        positives := Map()
+        positives.CaseSense := "Off"
+        for condition in conditions {
+            if !condition.enabled || condition.kind != 1 || SubStr(condition.region, -1) != "*"
+                continue
+            if !this.IsNegated(condition) {
+                if !positives.Has(condition.region)
+                    positives[condition.region] := []
+                positives[condition.region].Push(condition)
+                continue
+            }
+            if !filters.Has(condition.region)
+                filters[condition.region] := []
+            filters[condition.region].Push(condition)
+        }
+        for region in filters
+            if mode != 1 || !positives.Has(region)
+                throw Error("NOT với " region " cần luật AND và một điều kiện Ảnh thường dùng cùng vùng " region ".")
+        if mode = 1 {
+            for region, images in positives {
+                if images.Length < 2
+                    continue
+                if !filters.Has(region)
+                    filters[region] := []
+                for image in images
+                    if A_Index > 1
+                        filters[region].Push(image)
+            }
+        }
+        return filters
+    }
+
     DeleteRule(*) {
         if !(row := this.ruleList.GetNext())
             return
-        if this.HasDependent(this.rules[row].name) {
+        rule := this.rules[row]
+        if this.HasDependent(rule.name) || (rule.action = 2 && !this.actions.tx.Has(this.RuleSignalName(rule)) && this.HasDependent(this.RuleSignalName(rule))) {
             this.status.Text := "Luật khác đang phụ thuộc vào luật này."
             return
         }
@@ -539,6 +602,7 @@
                     conditions.Push({kind: kind, region: IniRead(this.path, section, "Region" A_Index, ""),
                         value: IniRead(this.path, section, "Value" A_Index, ""),
                         enabled: Integer(IniRead(this.path, section, "ConditionEnabled" A_Index, "1")),
+                        negated: Integer(IniRead(this.path, section, "ConditionNot" A_Index, "0")),
                         gate: IniRead(this.path, section, "ConditionGate" A_Index, "")})
             }
             mode := Integer(IniRead(this.path, section, "Mode", "1"))
@@ -553,13 +617,14 @@
                     y: IniRead(this.path, block, "Y", "")})
             }
             this.rules.Push({name: IniRead(this.path, section, "Name", section),
-                mode: Max(1, Min(3, mode)), target: IniRead(this.path, section, "Target", ""),
+                mode: Max(1, Min(4, mode)), target: IniRead(this.path, section, "Target", ""),
                 after: IniRead(this.path, section, "After", ""), once: Integer(IniRead(this.path, section, "Once", "0")),
                 skill: Integer(IniRead(this.path, section, "Skill", "0")),
                 opening: Integer(IniRead(this.path, section, "Opening", "0")),
                 exclude: Integer(IniRead(this.path, section, "Exclude", "0")),
                 group: IniRead(this.path, section, "Group", "In-match"),
                 action: Max(1, Min(4, Integer(IniRead(this.path, section, "Action", "1")))),
+                outputSignal: IniRead(this.path, section, "OutputSignal", ""),
                 enabled: Integer(IniRead(this.path, section, "Enabled", "1")), conditions: conditions, program: program})
         }
     }
@@ -581,12 +646,14 @@
                 section := "Rule" index
                 for key in ["Name", "Mode", "Target", "After", "Once", "Skill", "Opening", "Exclude", "Group", "Action", "Enabled"]
                     IniWrite(rule.%StrLower(key)%, temp, section, key)
+                IniWrite(rule.HasOwnProp("outputSignal") ? rule.outputSignal : "", temp, section, "OutputSignal")
                 IniWrite(rule.conditions.Length, temp, section, "Count")
                 for number, condition in rule.conditions {
                     IniWrite(condition.kind, temp, section, "Kind" number)
                     IniWrite(condition.region, temp, section, "Region" number)
                     IniWrite(condition.value, temp, section, "Value" number)
                     IniWrite(condition.enabled, temp, section, "ConditionEnabled" number)
+                    IniWrite(this.IsNegated(condition) ? 1 : 0, temp, section, "ConditionNot" number)
                     IniWrite(condition.gate, temp, section, "ConditionGate" number)
                 }
                 if this.programs.Has(rule) {
@@ -723,8 +790,9 @@
         Loop this.rules.Length {
             changed := false
             for index, rule in this.rules {
+                signal := this.RuleSignalName(rule)
                 if !rule.enabled || rule.action != 2 || this.programs.Has(rule)
-                    || this.actions.live.Has(rule.name) || !this.actions.IsActive(rule.group)
+                    || this.actions.live.Has(signal) || !this.actions.IsActive(rule.group)
                     continue
                 if rule.after && !this.completed.Has(rule.after)
                     continue
@@ -734,11 +802,13 @@
                     excluded := rule.exclude ? this.completed.Get(rule.after, "") : ""
                     value := this.Evaluate(rule, hwnd, client, cache, excluded)
                     if value {
-                        this.actions.live[rule.name] := value
+                        value.publisher := rule.name
+                        this.actions.live[signal] := value
                         this.completed[rule.name] := value.slot
                         changed := true
                     }
                 } catch as err {
+                    this.macro.ScanCheckpoint()
                     this.macro.message.Text := "Tín hiệu " rule.name " — " err.Message
                 }
             }
@@ -749,7 +819,11 @@
 
     PruneSignals(hwnd, client, cache) {
         for rule in this.rules {
-            if rule.action != 2 || this.programs.Has(rule) || !this.actions.live.Has(rule.name)
+            if rule.action != 2 || this.programs.Has(rule)
+                continue
+            signal := this.RuleSignalName(rule)
+            published := this.actions.live.Get(signal, 0)
+            if !published || !published.HasOwnProp("publisher") || published.publisher != rule.name
                 continue
             if this.actions.IsActive(rule.group) {
                 try {
@@ -758,7 +832,7 @@
                         continue
                 }
             }
-            this.actions.live.Delete(rule.name)
+            this.actions.live.Delete(signal)
         }
     }
 
@@ -818,6 +892,7 @@
                     this.completed[rule.name] := action.slot
                 return true
             } catch as err {
+                this.macro.ScanCheckpoint()
                 if this.previous.Has(index)
                     this.previous.Delete(index)
                 this.macro.message.Text := "Luật " rule.name ": " err.Message
@@ -895,6 +970,17 @@
     }
 
     Evaluate(rule, hwnd, client, cache, excluded := "") {
+        this.ScanRule(rule, "scanning", "Đang xét các điều kiện")
+        result := this.EvaluateRule(rule, hwnd, client, cache, excluded)
+        this.ScanRule(rule, result ? "matched" : "miss", result && result.slot ? "Đích " result.slot : "Điều kiện của luật")
+        return result
+    }
+
+    ScanRule(rule, state, detail) {
+        this.macro.ScanProgress("rule", rule.name, rule.name, state, detail, rule.group)
+    }
+
+    EvaluateRule(rule, hwnd, client, cache, excluded) {
         global studioBridge
         matches := 0
         slot := 0
@@ -904,44 +990,89 @@
         imageMatched := false
         seats := Map()
         actionType := rule.HasOwnProp("action") ? rule.action : 1
-        for number, condition in rule.conditions {
+        priority := rule.mode = 4 && actionType = 1 && rule.target = "auto"
+        filters := this.ImageExclusions(rule.conditions, rule.mode)
+        order := []
+        cheapFirst := Map()
+        if priority {
+            for number, condition in rule.conditions
+                if condition.kind = 2 || condition.kind = 5 || condition.kind = 6
+                    order.Push(number)
+            for number, condition in rule.conditions
+                if condition.kind = 8
+                    order.Push(number)
+        } else if rule.mode = 1 {
+            for number, condition in rule.conditions
+                if condition.kind = 5 || condition.kind = 6 || condition.kind = 7
+                    || (condition.kind = 3 && SubStr(condition.region, -1) != "*") {
+                    cheapFirst[number] := true
+                    order.Push(number)
+                }
+        }
+        for number, condition in rule.conditions
+            if !cheapFirst.Has(number) && (!priority || (condition.kind != 2 && condition.kind != 5 && condition.kind != 6 && condition.kind != 8))
+                order.Push(number)
+        for number in order {
+            condition := rule.conditions[number]
             if condition.HasOwnProp("enabled") && !condition.enabled
                 continue
-            if condition.HasOwnProp("gate") && condition.gate && !this.actions.live.Has(condition.gate) {
-                if rule.skill && (condition.kind = 2 || condition.kind = 5 || condition.kind = 6)
+            if condition.kind = 1 && filters.Has(condition.region) && this.IsImageFilter(condition, filters[condition.region]) {
+                if condition.gate && !this.actions.live.Has(condition.gate)
                     return 0
                 continue
             }
-            key := condition.kind "|" condition.region "|" condition.value "|" excluded
+            requiredTimer := (rule.skill || priority) && (condition.kind = 2 || condition.kind = 5 || condition.kind = 6)
+            if priority && slot && !requiredTimer
+                continue
+            if condition.HasOwnProp("gate") && condition.gate && !this.actions.live.Has(condition.gate) {
+                if requiredTimer || (condition.kind = 1 && filters.Has(condition.region))
+                    return 0
+                continue
+            }
+            firstImage := priority && condition.kind = 1
+            key := condition.kind "|" condition.region "|" condition.value "|" excluded "|" firstImage "|" this.IsNegated(condition)
             if condition.kind = 7 {
                 result := this.LiveCondition(condition.value)
             } else {
                 diagnostic := rule.HasOwnProp("id") ? "condition/" rule.id "/" number : ""
                 try {
-                    if !cache.Has(key)
-                        cache[key] := this.EvaluateCondition(condition, hwnd, client, cache, excluded)
+                    if condition.kind = 1 && filters.Has(condition.region)
+                        result := this.EvaluateCondition(condition, hwnd, client, cache, excluded, firstImage, filters[condition.region])
+                    else {
+                        if !cache.Has(key) {
+                            detail := condition.region ? "Vùng " condition.region : "Điều kiện " number
+                            if condition.value
+                                detail .= " · " SubStr(condition.value, 1, 130)
+                            this.ScanRule(rule, "scanning", detail)
+                            cache[key] := this.EvaluateCondition(condition, hwnd, client, cache, excluded, firstImage)
+                        }
+                        result := cache[key]
+                    }
                     if diagnostic && IsSet(studioBridge)
                         studioBridge.Diagnostic(diagnostic)
                 } catch as err {
+                    this.macro.ScanCheckpoint()
+                    this.ScanRule(rule, "error", err.Message)
                     if diagnostic && IsSet(studioBridge)
                         studioBridge.Diagnostic(diagnostic, this.RecognitionError(err, condition.region, cache))
                     throw err
                 }
-                result := cache[key]
             }
-            if rule.skill && (condition.kind = 2 || condition.kind = 5 || condition.kind = 6) {
+            if requiredTimer {
                 if !result
                     return 0
                 deadline := Min(deadline, result.deadline)
                 continue
             }
+            if priority && (!result || !result.slot || result.ambiguous)
+                continue
             if !result {
                 if rule.mode = 1
                     return 0
                 continue
             }
             matches += 1
-            imageMatched := imageMatched || condition.kind = 1 || condition.kind = 7
+            imageMatched := imageMatched || (condition.kind = 1 && !this.IsNegated(condition)) || condition.kind = 7 || (priority && condition.kind = 8)
             if rule.mode = 3 && matches > 1
                 return 0
             ambiguous := ambiguous || result.ambiguous || (slot && result.slot && slot != result.slot)
@@ -983,13 +1114,20 @@
         return text
     }
 
+    IsImageFilter(condition, filters) {
+        for filter in filters
+            if filter == condition
+                return true
+        return false
+    }
+
     LiveCondition(name) {
         value := this.actions.live.Get(name, 0)
         return value ? {slot: value.seat, seats: value.seats, signal: value.signal,
             ambiguous: !value.seat && value.seats.Count > 1, deadline: value.deadline} : 0
     }
 
-    EvaluateCondition(condition, hwnd, client, cache, excluded) {
+    EvaluateCondition(condition, hwnd, client, cache, excluded, firstImage := false, filters := 0) {
         if condition.kind = 6 {
             if !this.actions.TestPhase(condition.value)
                 return 0
@@ -1002,16 +1140,31 @@
             return this.HighestVote(SubStr(condition.region, 1, -1), hwnd, client, cache, excluded)
         if SubStr(condition.region, -1) != "*"
             return this.ReadCondition(condition, condition.region, 0, hwnd, client, cache)
+        if this.IsNegated(condition)
+            throw Error("Chạy thử cả luật AND để kiểm tra NOT trên cùng ô với ảnh cần tìm.")
         result := 0
         seats := Map()
         prefix := SubStr(condition.region, 1, -1)
         Loop 16 {
-            name := prefix A_Index
-            if "slot" A_Index = excluded || !this.regions.Has(name)
+            seat := A_Index
+            name := prefix seat
+            if "slot" seat = excluded || !this.regions.Has(name)
                 continue
-            hit := this.ReadCondition(condition, name, A_Index, hwnd, client, cache)
+            hit := this.ReadCondition(condition, name, seat, hwnd, client, cache)
             if hit {
-                seats[A_Index] := true
+                if filters {
+                    allowed := true
+                    for filter in filters
+                        if !this.ReadCondition(filter, name, seat, hwnd, client, cache) {
+                            allowed := false
+                            break
+                        }
+                    if !allowed
+                        continue
+                }
+                if firstImage
+                    return hit
+                seats[seat] := true
                 if result {
                     result.ambiguous := true
                     if condition.kind != 9
@@ -1050,7 +1203,7 @@
     }
 
     ReadVote(name, hwnd, client, cache) {
-        text := this.ReadText(name, hwnd, client, cache)
+        text := this.ReadText(name, hwnd, client, cache, true)
         if text.lines.Length = 1 && RegExMatch(text.lines[1], "^\s*(\d{1,2})\s*$", &votes) {
             count := Integer(votes[1])
             if count <= 16
@@ -1067,6 +1220,8 @@
                 match := count
             }
         }
+        if match = -1 && !text.lines.Length && text.HasOwnProp("voteImage")
+            match := this.ocr.ReadVoteNumber(text.voteImage, ObjBindMethod(this.macro, "ScanCheckpoint"))
         return match = -1 && text.lines.Length ? -2 : match
     }
 
@@ -1083,7 +1238,8 @@
         if this.IsImageCondition(condition.kind) {
             if !this.images.Has(condition.value)
                 throw Error("Chưa có Resources\" condition.value ".")
-            return this.macro.Find(hwnd, area, this.images[condition.value], cache) ? result : 0
+            found := !!this.macro.Find(hwnd, area, this.images[condition.value], cache)
+            return found != !!this.IsNegated(condition) ? result : 0
         }
         text := this.ReadText(name, hwnd, client, cache)
         switch condition.kind {
@@ -1119,7 +1275,8 @@
         return 0
     }
 
-    ReadText(name, hwnd, client, cache) {
+    ReadText(name, hwnd, client, cache, forVote := false) {
+        this.macro.ScanCheckpoint()
         key := "OCR|" name
         if !cache.Has(key) {
             area := this.ScreenArea(name, client)
@@ -1133,7 +1290,15 @@
                 image := ScreenBitmap.Copy(area.w, area.h, area.x - client.x, area.y - client.y, frame.handle)
             } else
                 image := ScreenBitmap.Copy(area.w, area.h, area.x, area.y)
-            cache[key] := {lines: this.ocr.Read(image), observed: observed}
+            phase := name = this.actions.phaseRegion
+            lines := this.ocr.Read(image, ObjBindMethod(this.macro, "ScanCheckpoint"), phase)
+            if phase
+                for index, line in lines
+                    lines[index] := RegExReplace(line, "i)(?<=\d)[ \t]+(?=\d[\d \t]*s\s*$)")
+            this.macro.ScanCheckpoint()
+            cache[key] := {lines: lines, observed: observed}
+            if forVote && !lines.Length && image.UniformArea(0, 0, image.w, image.h) < 0
+                cache[key].voteImage := image
         }
         return cache[key]
     }

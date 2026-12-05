@@ -47,43 +47,56 @@ Vùng được căn theo chiều rộng và chiều cao client hiện tại. Ch�
 
 ```mermaid
 flowchart LR
-    Workspace["Block workspace<br/>BlockWorkspace.cs"] -->|Lệnh danh mục và luật| Adapter["Scenario adapter<br/>ScenarioAdapter.cs"]
-    Editor["Program workspace<br/>ProgramWorkspace.cs"] -->|Bản sửa chương trình| Adapter
-    Expressions["Block expressions<br/>BlockExpressions.cs"] <-->|Khe điều kiện và tọa độ| Editor
-    Editor -->|Kiểm tra bản nháp| Validate["VALIDATE_PROGRAM"]
-    Validate --> Pipe
-    Workspace -->|Quét thử khối khi macro dừng| Probe["TEST_BLOCK"]
-    Probe --> Pipe
-    Profiles["Hồ sơ kịch bản · Nhập/xuất ZIP"] --> Window
-    Assets["Thư viện vùng và ảnh · Gallery PNG"] --> Window
-    Profiles --> Assets
-    Codec["ScenarioPrograms.cs<br/>Mã hóa biểu thức và cây khối"] -->|Chuyển đổi đầu vào| Adapter
-    Adapter -->|Lệnh và cây JSON| Window["Studio window<br/>MainWindow.xaml.cs"]
-    Window -->|Gửi lệnh| Pipe["Pipe manager<br/>PipeServerManager.cs"]
+    subgraph ProfileTools["Profiles and recording"]
+        Profiles["Profile manager<br/>ScenarioProfiles.cs"]
+        Assets["Asset preview<br/>AssetPreview.cs"]
+        Recording["Recording workflow<br/>RecordingWorkflow.cs"]
+        Profiles -->|Chọn thư mục Resources| Assets
+    end
+    subgraph Authoring["Studio authoring"]
+        Window["Scenario editor<br/>MainWindow.xaml.cs"]
+        Workspace["Block workspace<br/>BlockWorkspace.cs"]
+        Editor["Program workspace<br/>ProgramWorkspace.cs"]
+        Monitor["Run monitor<br/>RunMonitor.cs"]
+        Adapter["Scenario adapter<br/>ScenarioAdapter.cs"]
+        Expressions["Block expressions<br/>BlockExpressions.cs"] -->|Điều kiện, tọa độ và giá trị| Editor
+        Codec["ScenarioPrograms.cs<br/>Mã hóa biểu thức và cây khối"] --> Adapter
+        Workspace -->|Lệnh biên tập và TEST_BLOCK| Adapter
+        Editor -->|Cây khối và VALIDATE_PROGRAM| Adapter
+        Adapter -->|Lệnh và cây JSON| Window
+        Window -.->|Sự kiện đã giải mã và trạng thái phiên| Monitor
+        Window -.->|Cập nhật trên UI thread| Workspace
+        Workspace -.->|Highlight theo ID| Editor
+    end
+    Assets -->|Thumbnail và danh sách ảnh| Window
+    Assets -->|Ảnh xem trước trên thẻ| Workspace
+    Recording -->|Tạo vùng, bước hoặc luật từ bản ghi| Window
+    Pipe["Pipe server<br/>PipeServerManager.cs"]
+    Window -->|Gửi lệnh| Pipe
+    Pipe -.->|Giải mã sự kiện chạy| Adapter
+    Pipe -.->|Khung ghi và trạng thái ghi| Recording
     Pipe -->|JSON Lines| Bridge["Studio bridge<br/>StudioBridge.ahk"]
-    subgraph AHK["Tiến trình AutoHotkey của Studio"]
-        Engine["Studio engine<br/>wolvesville-studio-engine.ahk"] --> Automation["Điều phối phiên<br/>wolvesville.ahk"]
+    subgraph AHK["Automation runtime · AutoHotkey"]
+        Engine["Điểm khởi chạy<br/>wolvesville-studio-engine.ahk"] --> Automation["Scenario engine<br/>wolvesville.ahk"]
         Engine --> Bridge
-        Bridge --> Automation
+        Bridge -->|Điều phối lệnh chạy| Automation
+        Automation -->|Khởi tạo trạng thái trong RAM| Compat["Authoring state<br/>wolvesville-authoring-state.ahk"]
+        Bridge <-->|Đọc và sửa cấu hình| Compat
+        Bridge -->|Mã hóa và đọc JSON Lines| Json["JSON support<br/>wolvesville-json.ahk"]
         Automation --> Setup["Set up và luồng phòng"]
-        Automation --> Capture["Chụp client / vùng"]
-        Capture --> OCR["OCR recognition"]
-        Capture --> Image["Image / Pixel matching<br/>PNG đa tỷ lệ, FindText, RGB"]
-        Automation --> Rules["Rules và Actions"]
-        Rules --> Signals["Signal transmission / Receive"]
+        Automation -->|Quét và xét luật| Rules["Scenario rules<br/>wolvesville-rules.ahk"]
+        Rules -->|Quản lý nhóm, pha và hành động| Actions["Game actions<br/>wolvesville-actions.ahk"]
+        Actions -->|Phát và nhận tín hiệu| Signals["Signal transmission<br/>wolvesville-transmit.ahk"]
+        Rules -->|Đọc chữ trong vùng| OCR["OCR recognition<br/>wolvesville-ocr.ahk"]
+        Automation --> Capture["Chụp client và so khớp PNG / RGB"]
         Rules --> Programs["Thực thi block và Expression"]
         Rules --> Capture
         Setup --> Capture
-        Bridge <-->|Đọc và lưu trạng thái biên tập| Compat["Trạng thái trong RAM<br/>wolvesville-authoring-state.ahk"]
     end
     Signals -.->|Transmit| Bridge
     Programs -.->|Block| Bridge
     Automation -.->|Trạng thái phiên| Bridge
     Bridge -.->|Sự kiện JSON Lines| Pipe
-    Pipe -.->|Giải mã sự kiện| Adapter
-    Adapter -.->|Sự kiện đã định kiểu| Window
-    Window -.->|Cập nhật trên UI thread| Workspace
-    Workspace -.->|Trạng thái highlight theo ID| Editor
 ```
 
 WPF là giao diện chính. Engine AHK chỉ khởi động với phiên pipe do Studio tạo, ẩn biểu tượng khay và thoát nếu mở file AHK riêng. Bridge dùng đối tượng trạng thái trong RAM để tiếp tục hỗ trợ các trình biên tập hiện có. Lớp phủ chọn vùng trên cửa sổ game vẫn mở khi được yêu cầu.
@@ -182,6 +195,7 @@ WPF tạo `NamedPipeServerStream` duplex byte mode trước, AutoHotkey làm cli
 | `CMD_WINDOW_VISIBILITY` | WPF → AHK | `restore`, `offscreen` hoặc `bottom`. Trả ACK WINDOW_VISIBILITY. |
 | `HEARTBEAT` / `HEARTBEAT_ACK` | Hai hướng | Hai đầu gửi ping độc lập và trả pong với `replyTo`. Các gói này không phụ thuộc vòng quét game hay UI thread. |
 | `EVENT_TX_UPDATE` | AHK → WPF | `revision`, `runId`, `signalId`, `active`, `payload`. Phát khi bật, tắt hoặc payload đổi. |
+| `EVENT_SCAN_PROGRESS` | AHK → WPF | `revision`, `runId`, `stage`, `focus`, `finished`, `lastStep`, `items`. `focus` là khóa mục đang quét hoặc chuỗi rỗng. Mỗi mục chứa `kind`, `name`, `state`, `detail`, `group`. Studio giữ kết quả lượt đã hoàn tất khi hiển thị lượt đang quét. |
 | `EVENT_BLOCK_ACTIVE` | AHK → WPF | `revision`, `runId`, `programId`, `stackId`, `blockId`, `state` entered/left. Giữ tập highlight theo stack để hỗ trợ nhiều cụm đồng thời. |
 | `EVENT_RUN_STATE` | AHK → WPF | Trạng thái và lý do theo runId. Khi paused, làm mờ highlight. Khi idle hoặc mất phiên, xóa highlight và tín hiệu của runId đó. |
 | `ACK` / `ERROR` | AHK → WPF | Phản hồi gắn với request ID. ERROR có `code`, `message`, `path` JSON Pointer tùy chọn. `replyTo:null` dành cho lỗi phiên khi chưa đọc được ID. |

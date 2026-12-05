@@ -288,13 +288,9 @@ internal sealed class PipeServerManager : IDisposable
         pending[id] = result;
         try
         {
-            await WriteAsync(new { v = 1, type, sessionId = session, id, body }, cancellationToken).ConfigureAwait(false);
+            await WriteAsync(new { v = 1, type, sessionId = session, id, body }, cancellationToken)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
             return await result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            Dispose();
-            throw;
         }
         finally { pending.TryRemove(id, out _); }
     }
@@ -308,7 +304,7 @@ internal sealed class PipeServerManager : IDisposable
         json.CopyTo(frame, 0);
         frame[^1] = (byte)'\n';
         await writer.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try { await pipe.WriteAsync(frame, cancellationToken).ConfigureAwait(false); }
+        try { await pipe.WriteAsync(frame, lifetime.Token).ConfigureAwait(false); }
         finally { writer.Release(); }
     }
 
@@ -378,7 +374,7 @@ internal sealed class PipeServerManager : IDisposable
                 }
                 break;
             case "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or "EVENT_RECOGNITION_DIAGNOSTIC"
-                or "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED" or "EVENT_GROUP_UPDATE":
+                or "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED" or "EVENT_GROUP_UPDATE" or "EVENT_SCAN_PROGRESS":
                 EventReceived?.Invoke(message.Clone());
                 break;
         }
@@ -403,9 +399,11 @@ internal sealed class PipeServerManager : IDisposable
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                await SendAsync("HEARTBEAT", new { }, timeout.Token).ConfigureAwait(false);
+                try { await SendAsync("HEARTBEAT", new { }, timeout.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!lifetime.IsCancellationRequested) { }
             }
         }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception) { Dispose(); }
     }
 

@@ -293,7 +293,7 @@
                         return true
                     }
                     if rule.action = 2 {
-                        this.Emit(rule.name, now)
+                        this.Emit(this.rules.RuleSignalName(rule), now)
                     } else {
                         payload := rule.action = 3 ? this.rules.ChatPayload(now) : ""
                         if payload != session.payload || !this.rules.PerformAction(rule, now, payload, hwnd, client)

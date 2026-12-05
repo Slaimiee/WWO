@@ -44,6 +44,7 @@
     Invalidate() {
         this.published := Map()
         this.nextScan := 0
+        this.scopeKey := ""
     }
 
     Prepare() {
@@ -64,23 +65,35 @@
     }
 
     Merge(background := false) {
-        if background {
-            for item in this.items
-                if this.CanScanBackground(item) && this.published.Has(item.name)
-                    this.actions.live[item.name] := this.published[item.name]
-        } else {
-            for name, value in this.published
-                this.actions.live[name] := value
+        ; Rebuild from active publishers. A cached signal cannot activate its own group.
+        Loop this.items.Length {
+            count := this.actions.live.Count
+            for item in this.items {
+                if this.actions.live.Has(item.name) || !this.published.Has(item.name)
+                    || (background && !this.CanScanBackground(item)) || !this.actions.IsActive(item.owner)
+                    continue
+                state := this.state.Get(item.name, 0)
+                if state && item.mode = 3 && A_TickCount >= state.until
+                    continue
+                this.actions.live[item.name] := this.published[item.name]
+            }
+            if count = this.actions.live.Count
+                break
         }
     }
 
-    Sample(hwnd, client, cache, publishRules := 0, pruneRules := 0, background := false) {
+    Sample(hwnd, client, cache, publishRules := 0, pruneRules := 0, background := false, scope := 0) {
         global studioBridge
         now := A_TickCount
-        if now + 15 < this.nextScan {
+        scopeKey := (scope ? "setup" : "all") (background ? "|covered" : "")
+        if scope
+            for name in scope
+                scopeKey .= "|" name
+        if scopeKey = this.scopeKey && now + 15 < this.nextScan {
             this.Merge(background)
             return
         }
+        this.scopeKey := scopeKey
         this.nextScan := now + this.macro.interval
         for name in this.published
             if this.actions.live.Has(name)
@@ -93,8 +106,12 @@
             if publishRules
                 publishRules.Call()
             for item in this.items {
-                if (background && !this.CanScanBackground(item)) || checked.Has(item.name) || !this.actions.IsActive(item.owner)
+                if (scope && !scope.Has(item.name)) || (background && !this.CanScanBackground(item)) || checked.Has(item.name)
                     continue
+                if !this.actions.IsActive(item.owner) {
+                    this.macro.ScanProgress("signal", item.name, item.name, "waiting", "Nhóm phát " item.owner " chưa bật", item.owner)
+                    continue
+                }
                 checked[item.name] := true
                 state := this.state.Get(item.name, {stopped: false, latched: false, until: 0})
                 if state.stopped
@@ -102,8 +119,13 @@
                 if item.mode = 3 && state.until && now >= state.until
                     continue
                 if !(item.mode = 2 && state.latched) && !(item.mode = 3 && state.until) {
+                    source := ["Ảnh", "OCR", "Điểm ảnh", "FindText"][item.source]
+                    detail := source " · " item.region " · " SubStr(item.value, 1, 130)
+                    this.macro.ScanProgress("signal", item.name, item.name, "scanning", detail, item.owner)
                     try matched := this.Matches(item, hwnd, client, cache)
                     catch as err {
+                        this.macro.ScanCheckpoint()
+                        this.macro.ScanProgress("signal", item.name, item.name, "error", err.Message, item.owner)
                         this.actions.signalError := item.name " — " err.Message
                         if IsSet(studioBridge)
                             studioBridge.Diagnostic("tx/" item.name, this.actions.rules.RecognitionError(err, item.region, cache))
@@ -111,8 +133,11 @@
                     }
                     if IsSet(studioBridge)
                         studioBridge.Diagnostic("tx/" item.name)
-                    if !matched
+                    if !matched {
+                        this.macro.ScanProgress("signal", item.name, item.name, "miss", detail, item.owner)
                         continue
+                    }
+                    this.macro.ScanProgress("signal", item.name, item.name, "matched", detail, item.owner)
                 }
                 payload := state.HasOwnProp("payload") ? state.payload : matched
                 if !state.HasOwnProp("payload") && this.HasOwnProp("payloads") && this.payloads.Has(item.name) {

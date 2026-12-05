@@ -19,6 +19,7 @@ class StudioBridgeTransport {
         this.signalStates := Map()
         this.groupStates := Map()
         this.diagnostics := Map()
+        this.lastScanReport := ""
         this.recorder := WolvesvilleRecorder(this)
         this.lastPing := A_TickCount
         this.pingId := ""
@@ -28,7 +29,8 @@ class StudioBridgeTransport {
     }
 
     ReadPipe() {
-        if !ProcessExist(this.pid) || A_TickCount - this.lastBeat >= (this.ready ? 5000 : 8000)
+        Critical()
+        if !ProcessExist(this.pid) || (!this.ready && A_TickCount - this.lastBeat >= 8000)
             ExitApp()
         if this.pipe = -1 {
             handle := DllCall("CreateFileW", "WStr", "\\.\pipe\WolvesvilleStudio-" this.session,
@@ -239,7 +241,7 @@ class StudioBridgeTransport {
                     throw Error(this.macro.message.Text)
                 this.runId := Format("{:016x}{:016x}", A_TickCount, DllCall("GetCurrentProcessId", "UInt"))
                 this.lastState := ""
-            case "CMD_STOP": this.macro.Stop()
+            case "CMD_STOP": this.macro.RequestStop()
             case "CMD_PAUSE":
                 if !body.Has("paused") || (this.macro.state = "paused") != (body["paused"] == WolvesvilleJson.True)
                     this.macro.Pause()
@@ -470,6 +472,8 @@ class StudioBridgeTransport {
     PublishState() {
         if !this.ready
             return
+        if this.macro.scanning && this.macro.state = "running"
+            return
         if this.macro.state = "idle" {
             if this.runId
                 this.Publish("EVENT_RUN_STATE", {state: "idle", reason: "stopped"})
@@ -477,6 +481,7 @@ class StudioBridgeTransport {
             this.signalStates.Clear()
             this.groupStates.Clear()
             this.diagnostics.Clear()
+            this.lastScanReport := ""
             return
         }
         if !this.runId {
@@ -484,6 +489,7 @@ class StudioBridgeTransport {
             this.lastState := ""
         }
         if this.lastState != this.macro.state {
+            this.lastScanReport := ""
             reason := this.macro.state = "paused" ? "paused" : this.lastState = "paused" ? "resumed" : "started"
             this.Publish("EVENT_RUN_STATE", {state: this.macro.state, reason: reason})
             this.lastState := this.macro.state
@@ -518,6 +524,16 @@ class StudioBridgeTransport {
         body.runId := this.runId
         this.sequence += 1
         this.Queue(type, body, , this.sequence)
+    }
+
+    PublishScan(report) {
+        if !this.ready || !this.runId || this.macro.state != "running" || this.macro.stopRequested
+            return
+        key := WolvesvilleJson.Dump(report)
+        if key = this.lastScanReport
+            return
+        this.lastScanReport := key
+        this.Publish("EVENT_SCAN_PROGRESS", report)
     }
 
     Diagnostic(key, detail := "") {

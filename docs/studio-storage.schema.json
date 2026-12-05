@@ -128,8 +128,9 @@
       "properties": {
         "id": {"type":"string","pattern":"^rule-[0-9a-f]{32}$"},
         "name": {"type":"string","minLength":1,"maxLength":120},
-        "mode": {"type":"integer","minimum":1,"maximum":3},
+        "mode": {"type":"integer","minimum":1,"maximum":4},
         "target": {"type":"string","maxLength":120},
+        "outputSignal": {"type":"string","maxLength":120},
         "after": {"type":"string","maxLength":120},
         "once": {"enum":[0,1]},
         "skill": {"enum":[0,1]},
@@ -149,6 +150,7 @@
               "region": {"type":"string","maxLength":120},
               "value": {"type":"string","maxLength":65536},
               "enabled": {"enum":[0,1]},
+              "negated": {"enum":[0,1]},
               "gate": {"type":"string","maxLength":120}
             }
           },

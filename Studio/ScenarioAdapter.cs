@@ -8,7 +8,10 @@ internal static class ScenarioAdapter
 {
     internal sealed record Request(string[][] Rows, JsonElement? Program = null);
     internal sealed record RuntimeEvent(string Type, string RunId, int Revision, long Sequence,
-        string Key, string State, string? Detail);
+        string Key, string State, string? Detail, ScanProgress? Scan = null);
+    internal sealed record ScanItem(string Kind, string Name, string State, string Detail, string Group);
+    internal sealed record ScanProgress(string Stage, string Focus, bool Finished, string LastStep, Dictionary<string, ScanItem> Items);
+    private static readonly JsonSerializerOptions ScanOptions = new() { PropertyNameCaseInsensitive = true };
 
     public static Request WorkspaceCommand(string command, int row, int target) =>
         new([["do", "blocks", command, row.ToString(CultureInfo.InvariantCulture)],
@@ -48,9 +51,12 @@ internal static class ScenarioAdapter
             "EVENT_RUN_STATE" => ("", Field("state"), null),
             "EVENT_GROUP_UPDATE" => (Field("name"), body.GetProperty("active").GetBoolean() ? "active" : "inactive", null),
             "EVENT_RECOGNITION_DIAGNOSTIC" => (Field("key"), "", Field("detail")),
+            "EVENT_SCAN_PROGRESS" => ("", "", null),
             _ => throw new InvalidOperationException("Sự kiện AutoHotkey chưa được hỗ trợ.")
         };
-        return new(type, Field("runId"), body.GetProperty("revision").GetInt32(), message.GetProperty("seq").GetInt64(), key, state, detail);
+        var scan = type == "EVENT_SCAN_PROGRESS" ? body.Deserialize<ScanProgress>(ScanOptions) : null;
+        return new(type, Field("runId"), body.GetProperty("revision").GetInt32(), message.GetProperty("seq").GetInt64(),
+            key, state, detail, scan);
     }
 
     private static string? FormatPayload(JsonElement payload)

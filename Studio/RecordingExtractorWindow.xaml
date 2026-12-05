@@ -12,9 +12,11 @@
         </Grid.ColumnDefinitions>
         <DockPanel Margin="0,0,12,0">
             <TextBlock DockPanel.Dock="Top" Text="Các bước đã ghi" FontWeight="Bold" Margin="0,0,0,8"/>
+            <TextBlock DockPanel.Dock="Top" Text="Ctrl để chọn từng bước. Shift để chọn một dải." TextWrapping="Wrap" Margin="0,0,0,8"/>
             <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
                 <Button Content="Xóa bước" Click="DeleteSteps"/>
                 <Button Content="Gộp bước lặp" Click="MergeSteps"/>
+                <Button x:Name="ApplyToSelected" Content="Áp dụng cài đặt chung" Click="ApplySettingsToSelected" Visibility="Collapsed" ToolTip="Sao chép loại thành phần, cách nhận diện, giai đoạn hoặc nhóm. Giữ tên và vùng riêng của từng bước."/>
             </WrapPanel>
             <ListBox x:Name="Timeline" SelectionMode="Extended" SelectionChanged="SelectFrame" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                 <ListBox.ItemTemplate>
@@ -51,7 +53,8 @@
         </DockPanel>
         <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="4,0,0,0">
-                <TextBlock Text="Trích xuất nhận diện" FontSize="17" FontWeight="Bold" Margin="0,0,0,12"/>
+                <TextBlock Text="Trích xuất nhận diện" FontSize="17" FontWeight="Bold" Margin="0,0,0,6"/>
+                <TextBlock x:Name="EditingFrame" TextWrapping="Wrap" Margin="0,0,0,12"/>
                 <StackPanel x:Name="RecognitionFields">
                 <TextBlock Text="Cách nhận diện"/>
                 <ComboBox x:Name="Recognition" SelectedIndex="0" SelectionChanged="RecognitionChanged">

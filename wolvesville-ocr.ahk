@@ -38,7 +38,81 @@
         }
     }
 
-    Read(image) {
+    Read(image, checkpoint := 0, phase := false) {
+        if image.h > 90 || image.w > 1000
+            return this.ReadLines(image, checkpoint)
+        if image.UniformArea(0, 0, image.w, image.h) >= 0
+            return []
+        lines := this.ReadLines(image, checkpoint)
+        if lines.Length
+            return lines
+        if checkpoint
+            checkpoint.Call()
+        bounds := this.TextBounds(image, checkpoint)
+        if !bounds
+            bounds := {x: 0, y: 0, w: image.w, h: image.h}
+        fill := image.ColorAt(0, 0)
+        enlarged := ScreenBitmap.Copy(bounds.w * 2, bounds.h * 2, bounds.x, bounds.y,
+            image.handle, bounds.w, bounds.h, 0, 20, fill)
+        lines := this.ReadLines(enlarged, checkpoint)
+        if lines.Length || bounds.h < 12 || bounds.w > 80
+            return lines
+        if checkpoint
+            checkpoint.Call()
+        if phase && bounds.w <= 4 * bounds.h {
+            lines := this.ReadRepeated(image, bounds, checkpoint)
+            if lines.Length = 1 && RegExMatch(lines[1], "i)^\s*(\d{1,3})\s*s(?:\s*\1\s*s){2}\s*$", &timer)
+                return [timer[1] "s"]
+        }
+        return []
+    }
+
+    ReadVoteNumber(image, checkpoint) {
+        bounds := this.TextBounds(image, checkpoint)
+        if !bounds || bounds.w > 100 || bounds.h < 7 || bounds.w > 2 * bounds.h
+            return -1
+        ; Windows OCR can drop a lone digit. Accept the fallback only when all copies agree.
+        lines := this.ReadRepeated(image, bounds, checkpoint)
+        if lines.Length = 1 && RegExMatch(lines[1], "^\s*(\d{1,2})(?:\s*\1){2}\s*$", &digits) && Integer(digits[1]) <= 16
+            return Integer(digits[1])
+        return -1
+    }
+
+    ReadRepeated(image, bounds, checkpoint) {
+        repeated := ScreenBitmap.Copy(bounds.w * 2, bounds.h * 2, bounds.x, bounds.y,
+            image.handle, bounds.w, bounds.h, 0, 20, image.ColorAt(0, 0), 3)
+        return this.ReadLines(repeated, checkpoint)
+    }
+
+    TextBounds(image, checkpoint) {
+        fill := image.ColorAt(0, 0)
+        if !ScreenBitmap.ColorsMatch(fill, image.ColorAt(image.w - 1, 0), 12)
+            || !ScreenBitmap.ColorsMatch(fill, image.ColorAt(0, image.h - 1), 12)
+            || !ScreenBitmap.ColorsMatch(fill, image.ColorAt(image.w - 1, image.h - 1), 12)
+            return 0
+        pixels := image.Pixels()
+        left := image.w, top := image.h, right := bottom := -1
+        Loop image.h {
+            if checkpoint
+                checkpoint.Call()
+            y := A_Index - 1
+            offset := y * image.w * 4
+            Loop image.w {
+                color := NumGet(pixels, offset, "UInt")
+                offset += 4
+                if ScreenBitmap.ColorsMatch(color, fill, 24)
+                    continue
+                x := A_Index - 1
+                left := Min(left, x), right := Max(right, x)
+                top := Min(top, y), bottom := y
+            }
+        }
+        if left < 1 || top < 1 || right >= image.w - 1 || bottom >= image.h - 1 || right < left
+            return 0
+        return {x: left, y: top, w: right - left + 1, h: bottom - top + 1}
+    }
+
+    ReadLines(image, checkpoint) {
         byteCount := image.w * image.h * 4
         pointer := pixels := 0
         ComCall(6, this.buffers, "UInt", byteCount, "Ptr*", &pointer)
@@ -65,6 +139,8 @@
                 ComCall(9, info)
                 throw Error("Windows OCR đọc quá chậm. Hãy vẽ vùng chữ nhỏ hơn.")
             }
+            if checkpoint
+                checkpoint.Call()
             Sleep(5)
         }
         ComCall(8, operation, "Ptr*", &pointer) ; GetResults

@@ -135,10 +135,12 @@
                     "stop", ["editable", t.stop, "Tín hiệu dừng cho Until", r.SignalNames()],
                     "payload", ["text", t.payload, "Expression cho payload", '{"type":"MatchField","field":"capture"}'])
             case "rule":
+                targets := ["auto", regions*]
                 return Map("name", ["text", r.ruleName, "Tên luật", "Ví dụ Vote theo chat"],
                     "group", ["choice", r.group, "Nhóm", a.Names()],
                     "action", ["choice", r.action, "Hành động", r.actionTypes],
-                    "target", ["text", r.target, "Ô bấm hoặc vùng chat", "auto, slot7, chatbox"],
+                    "outputSignal", ["editable", r.outputSignal, "Tín hiệu cần phát", r.SignalNames()],
+                    "target", ["editable", r.target, "Ô bấm hoặc vùng chat", targets],
                     "after", ["text", r.after, "Chạy sau luật khác", "Tên luật • tùy chọn"],
                     "mode", ["choice", r.mode, "Cách kết hợp", r.modes],
                     "enabled", ["check", r.ruleEnabled, "Bật luật"], "once", ["check", r.once, "Một lần mỗi trận"],
@@ -154,6 +156,7 @@
                 return Map("kind", ["choice", r.kind, "Kiểu điều kiện", r.types],
                     "region", ["editable", r.conditionRegion, "Vùng", regions],
                     "value", ["editable", r.conditionValue, "Giá trị cần khớp", values],
+                    "negated", ["check", r.conditionNot, "NOT · Không thấy ảnh"],
                     "gate", ["editable", r.conditionGate, "Chỉ xét khi có tín hiệu", r.SignalNames()],
                     "enabled", ["check", r.conditionEnabled, "Bật điều kiện"])
             default: return Map()
@@ -290,10 +293,20 @@
                     }
                 if start != 1 || !after
                     data .= this.Record("setupIncomplete", "Luồng phòng cần đúng một bước Bắt đầu trận và ít nhất một bước Sau trận.")
+                data .= this.Record("monitorSnapshot", this.sequence, m.background ? 1 : 0)
                 for group in a.groups
-                    data .= this.Record("monitorGroup", group.name, a.IsActive(group.name) && m.state != "idle" ? 1 : 0)
-                for item in t.items
-                    data .= this.Record("monitorSignal", item.name)
+                    data .= this.Record("monitorGroup", group.name, m.state != "idle"
+                        && (m.scanning ? this.groupStates.Get(group.name, false) : a.IsActive(group.name)) ? 1 : 0)
+                activeSignals := m.scanning ? this.signalStates : a.live
+                signalNames := Map()
+                signalNames.CaseSense := "Off"
+                for name in r.SignalNames()
+                    signalNames[name] := true
+                if m.state != "idle"
+                    for name in activeSignals
+                        signalNames[name] := true
+                for name in signalNames
+                    data .= this.Record("monitorSignal", name, m.state != "idle" && activeSignals.Has(name) ? 1 : 0)
             case "library":
                 status := l.status.Text
                 data := this.Listbox("images", l.images, l.files) this.Listbox("regions", l.regions, l.areas)
@@ -778,9 +791,9 @@
             r.programs.EnsureIds(rule)
             reply .= this.Record("blockRule", index, rule.name, rule.group, r.modes[rule.mode],
                 r.actionTypes[rule.action], rule.target, rule.after, rule.enabled,
-                r.programs.Has(rule) ? rule.program.Length : 0, rule.id)
+                r.programs.Has(rule) ? rule.program.Length : 0, rule.id, rule.action = 2 ? r.RuleSignalName(rule) : "")
             for number, condition in rule.conditions
-                reply .= this.Record("blockCondition", index, number, r.types[condition.kind],
+                reply .= this.Record("blockCondition", index, number, (r.IsNegated(condition) ? "NOT · " : "") r.types[condition.kind],
                     condition.region, condition.value, condition.gate, condition.enabled, condition.kind)
         }
         m.library.Refresh()
