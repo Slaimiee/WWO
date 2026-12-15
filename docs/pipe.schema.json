@@ -175,7 +175,7 @@
         "replyTo": {"$ref": "#/$defs/token"},
         "body": {
           "oneOf": [
-            {"type":"object","additionalProperties":false,"required":["type","sections"],"properties":{"type":{"const":"AUTHORING_VIEW"},"sections":{"type":"object","additionalProperties":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}}},
+            {"$ref":"#/$defs/authoringView"},
             {"type":"object","additionalProperties":false,"required":["type","sessionId"],"properties":{"type":{"const":"RECORD_STARTED"},"sessionId":{"$ref":"#/$defs/token"}}},
             {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"IMAGE_SAMPLE_DELETED"}}},
             {"type":"object","additionalProperties":false,"required":["type","message"],"properties":{"type":{"const":"TEST_RESULT"},"message":{"type":"string"},"matched":{"type":"boolean"}}},
@@ -189,7 +189,7 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["type","scenarioId","revision","apply"],
+              "required": ["type","revision","apply"],
               "properties": {
                 "type": {"const": "SYNCED"},
                 "scenarioId": {"$ref": "urn:wolvesville:scenario:1#/$defs/id"},
@@ -401,6 +401,25 @@
     {"type":"object","additionalProperties":false,"required":["v","type","sessionId","seq","body"],"properties":{"v":{"const":1},"type":{"const":"EVENT_GROUP_UPDATE"},"sessionId":{"$ref":"#/$defs/token"},"seq":{"$ref":"#/$defs/seq"},"body":{"type":"object","additionalProperties":false,"required":["revision","runId","name","active"],"properties":{"revision":{"$ref":"#/$defs/revision"},"runId":{"$ref":"#/$defs/token"},"name":{"type":"string"},"active":{"type":"boolean"}}}}}
   ],
   "$defs": {
+    "authoringView": {
+      "type": "object", "additionalProperties": false, "required": ["type","version","revision","runId","records"],
+      "properties": {
+        "type": {"const":"AUTHORING_VIEW"}, "version": {"const":1},
+        "revision": {"type":"integer","minimum":0,"maximum":2147483647},
+        "runId": {"oneOf":[{"const":""},{"$ref":"#/$defs/token"}]},
+        "records": {
+          "type":"array",
+          "items": {
+            "type":"object", "additionalProperties":false, "required":["kind","id","fields"],
+            "properties": {
+              "kind":{"enum":["page","state","setupMissing","setupIncomplete","monitorSnapshot","monitorStep","monitorGroup","monitorRule","monitorSignal","program","instruction","programTarget","signals","programRegions","inspector","field","check","options","stage","blockStep","blockGroup","blockGroupRoom","blockTransmit","blockRule","blockCondition","blockImage","blockRegion","table","row"]},
+              "id":{"type":"string","minLength":1},
+              "fields":{"type":"object","additionalProperties":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}}
+            }
+          }
+        }
+      }
+    },
     "scanItem": {
       "type":"object", "additionalProperties":false, "required":["kind","name","state","detail","group"],
       "properties":{

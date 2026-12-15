@@ -88,9 +88,11 @@ public partial class MainWindow
             }
 
             reviewingRecording = true;
-            var view = await transport.RequestAsync(new ScenarioAdapter.Request([["view", "blocks"]]));
-            var groups = view.Where(row => row[0] == "blockGroup").Select(row => row[2]);
-            var signals = view.Where(row => row[0] == "blockTransmit").Select(row => row[2]);
+            var view = await transport.RequestSnapshotAsync(new ScenarioAdapter.Request([["view", "blocks"]]));
+            if (closing || connection != transport)
+                return;
+            var groups = view.OfKind("blockGroup").Select(row => row.Text("name"));
+            var signals = view.OfKind("blockTransmit").Select(row => row.Text("name"));
             var extractor = new RecordingExtractorWindow(transport, sessionId, recordingFrames, groups, signals) { Owner = this };
             extractor.ShowDialog();
             if (extractor.LastComponent is { } component)

@@ -25,3 +25,7 @@ Hai ca ASSET-END kiểm tra cả trường hợp có và thiếu ảnh tiêu đ�
 TX-03-modes kiểm tra Always, Until, Once, nhóm AND/OR và vòng reset giữa hai trận. TX-04-timer đối chiếu payload khi số giây thay đổi, khi OCR mất chữ và khi pha xuất hiện lại. PIPE-02-watchdog giữ tiến trình host và pipe tồn tại nhưng dừng trả lời heartbeat. Chạy ca này riêng với đối số PIPE-02-watchdog. CAP-02-plain xác minh vùng nền trơn cùng màu không bị nhận nhầm thành nút ở 75%.
 
 IDE-01-preview kiểm vùng và màu pixel trả về qua pipe. Quét thử xác nhận khớp trước khi fixture ghi nhận thao tác. Lần gửi thử với execute mới được phép bấm. TX-03-modes cũng đối chiếu luật chờ với tên tín hiệu còn thiếu.
+
+AUTHOR-01-roundtrip mở các trang và trình chỉnh sửa qua Named Pipe. Ca này nạp hồ sơ cũ studio-compat-1, lưu bước và nhánh chương trình, sau đó đối chiếu cây biểu thức cùng ảnh mẫu sau vòng xuất/nhập ZIP. Ca thử cũng xác minh các trường của phản hồi, ID khi đổi thứ tự và yêu cầu Start bị từ chối khi revision trên đĩa đã thay đổi.
+
+    dotnet run --project tests/DesktopBaseline --no-build -- AUTHOR-01-roundtrip

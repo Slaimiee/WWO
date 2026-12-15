@@ -1,8 +1,4 @@
 using System.IO;
-using System.IO.Compression;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using System.Windows.Controls;
 using Microsoft.Win32;
 
@@ -10,8 +6,6 @@ namespace WolvesvilleStudio;
 
 public partial class MainWindow
 {
-    private const string ProfileFile = "Wolvesville.Studio.json";
-    private const long ProfileSizeLimit = 256L * 1024 * 1024;
     private string? defaultProfile;
     private string? selectedProfile;
 
@@ -25,6 +19,7 @@ public partial class MainWindow
         }
         connection = worker;
         workspaceSequence = 0;
+        finishedWorkspaceRunId = null;
         monitorSnapshotSequence = -1;
         ClearWorkspaceFeedback();
         defaultProfile ??= worker.ProfileDirectory;
@@ -89,7 +84,7 @@ public partial class MainWindow
             path = null;
         if (connection is not null && string.Equals(path, selectedProfile, StringComparison.OrdinalIgnoreCase))
             return;
-        if (path is not null && !File.Exists(Path.Combine(path, ProfileFile)) && Directory.EnumerateFileSystemEntries(path).Any())
+        if (path is not null && !File.Exists(Path.Combine(path, ScenarioProfileArchive.ProfileFile)) && Directory.EnumerateFileSystemEntries(path).Any())
         {
             ShowNotice("Chọn một thư mục trống hoặc thư mục đã có hồ sơ Wolvesville.", error: true);
             return;
@@ -117,32 +112,16 @@ public partial class MainWindow
         if (!closing) await SelectMainTab("connect");
     }
 
-    private Task ExportProfile()
+    private async Task ExportProfile()
     {
-        if (connection is null) return Task.CompletedTask;
+        if (connection is not { } worker) return;
         var picker = new SaveFileDialog { Title = "Xuất kịch bản và ảnh mẫu", Filter = "Hồ sơ ZIP|*.zip", DefaultExt = ".zip", FileName = "Wolvesville-profile.zip" };
-        if (picker.ShowDialog(this) != true) return Task.CompletedTask;
-        var root = connection.ProfileDirectory;
-        var assets = connection.ResourceDirectory;
-        var temporary = picker.FileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            using (var zip = ZipFile.Open(temporary, ZipArchiveMode.Create))
-            {
-                zip.CreateEntryFromFile(Path.Combine(root, ProfileFile), ProfileFile);
-                if (Directory.Exists(assets))
-                    foreach (var name in Directory.EnumerateFiles(assets, "*.png", new EnumerationOptions { RecurseSubdirectories = true,
-                        AttributesToSkip = FileAttributes.ReparsePoint }))
-                    {
-                        var entry = Path.GetRelativePath(root, name).Replace('\\', '/');
-                        if (IsAssetEntry(entry)) zip.CreateEntryFromFile(name, entry);
-                    }
-            }
-            File.Move(temporary, picker.FileName, overwrite: true);
-        }
-        finally { File.Delete(temporary); }
-        ShowNotice("Đã xuất hồ sơ và ảnh mẫu.");
-        return Task.CompletedTask;
+        if (picker.ShowDialog(this) != true) return;
+        busy = true;
+        try { await Task.Run(() => ScenarioProfileArchive.Export(worker.ProfileDirectory, picker.FileName)); }
+        finally { busy = false; }
+        if (!closing)
+            ShowNotice("Đã xuất hồ sơ và ảnh mẫu.");
     }
 
     private async Task ImportProfile()
@@ -152,51 +131,10 @@ public partial class MainWindow
         var folder = new OpenFolderDialog { Title = "Chọn thư mục trống để nhập hồ sơ", InitialDirectory = defaultProfile };
         if (folder.ShowDialog(this) != true) return;
         var destination = Path.GetFullPath(folder.FolderName);
-        if (Directory.EnumerateFileSystemEntries(destination).Any())
-            throw new IOException("Chọn thư mục trống để nhập hồ sơ.");
-        using (var zip = ZipFile.OpenRead(picker.FileName))
-        {
-            var manifest = zip.GetEntry(ProfileFile) ?? throw new IOException("Thiếu kịch bản trong gói hồ sơ.");
-            if (manifest.Length > 4 * 1024 * 1024 || zip.Entries.Count > 4096 || zip.Entries.Sum(entry => entry.Length) > ProfileSizeLimit)
-                throw new IOException("Gói hồ sơ vượt giới hạn kích thước.");
-            using (var stream = manifest.Open())
-            using (var document = JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 96 }))
-            {
-                _ = document.RootElement.GetProperty("revision").GetInt32();
-                _ = ScenarioPrograms.ToRuntime(JsonNode.Parse(document.RootElement.GetProperty("scenario").GetRawText())!.AsObject());
-            }
-            var files = zip.Entries.Where(entry => IsAssetEntry(entry.FullName)).Append(manifest).ToArray();
-            if (files.Select(entry => entry.FullName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Length)
-                throw new IOException("Gói hồ sơ chứa ảnh mẫu trùng tên.");
-            var extracted = new List<string>();
-            var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                foreach (var entry in files)
-                {
-                    var file = Path.Combine(destination, entry.FullName);
-                    var parent = Path.GetDirectoryName(file)!;
-                    for (var current = parent; !Directory.Exists(current); current = Path.GetDirectoryName(current)!)
-                        directories.Add(current);
-                    Directory.CreateDirectory(parent);
-                    using var target = new FileStream(file, FileMode.CreateNew);
-                    extracted.Add(file);
-                    using var source = entry.Open();
-                    source.CopyTo(target);
-                }
-            }
-            catch
-            {
-                foreach (var file in extracted) File.Delete(file);
-                foreach (var directory in directories.OrderByDescending(path => path.Length))
-                    if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory);
-                throw;
-            }
-        }
-        await SwitchProfile(destination);
+        busy = true;
+        try { await Task.Run(() => ScenarioProfileArchive.Import(picker.FileName, destination)); }
+        finally { busy = false; }
+        if (!closing)
+            await SwitchProfile(destination);
     }
-
-    private static bool IsAssetEntry(string path) => Regex.IsMatch(path,
-        "\\AResources/(?:[^/\\\\:*?\"<>|\\x00-\\x1f]+\\.png|Variants/[a-z0-9_-]+/[1-9][0-9]{0,8}\\.png|VoteDigits/(?:[0-9]|1[0-6])(?:-[0-9]+)?\\.png)\\z",
-        RegexOptions.IgnoreCase);
 }

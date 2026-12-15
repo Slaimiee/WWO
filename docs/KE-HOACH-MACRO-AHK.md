@@ -1,6 +1,6 @@
 # Kế hoạch phát triển Wolvesville Studio
 
-Ngày 15/12/2026 · Đã kiểm thử Bước 1–4
+Ngày 15/12/2026 · Đã kiểm thử Bước 1–5
 
 ## Hiện trạng
 
@@ -103,6 +103,10 @@ Chuyển từng phần authoring từ `sections` dạng hàng sang DTO có ID �
 - Hồ sơ trước thay đổi vẫn mở được và vòng nhập/xuất giữ đúng vùng, ảnh, biến thể, tham chiếu và liên kết block.
 - Một revision chỉ được chạy sau khi worker xác nhận đã nhận. Đổi hồ sơ hoặc dừng phiên không để snapshot cũ đè lên trạng thái mới.
 - Chuyển từng màn hình để đối chiếu được chương trình, dữ liệu lưu, chạy thử và giám sát trước khi gỡ đường giao tiếp cũ của màn hình đó.
+
+Đã chuyển phản hồi của các trang thiết kế và Giám sát sang AUTHORING_VIEW phiên bản 1. Mỗi bản ghi có ID và trường đặt tên. Luật và khối giữ ID lưu trong hồ sơ. Các mục chưa có ID lưu riêng dùng khóa theo dữ liệu cấu hình để vẫn nhận ra khi đổi thứ tự. Bộ dựng bảng WPF tạo hàng hiển thị cục bộ từ những bản ghi này.
+
+AUTHOR-01-roundtrip đã đọc hồ sơ studio-compat-1, mở các màn hình, sửa bước và chương trình lồng nhau, kiểm ID và tọa độ, rồi xuất/nhập ZIP có ảnh gốc, biến thể và mẫu chữ số. Ca thử xác nhận worker ở trạng thái chờ khi revision hồ sơ trên đĩa thay đổi trước Start. Bản trước refactor lỗi khi mở trực tiếp trang Transmit. Bản mới đã qua trang này cùng các màn hình còn lại.
 
 ### Step 6 — P1 · Báo cáo sau trận qua Discord webhook
 

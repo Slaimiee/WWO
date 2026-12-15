@@ -1,7 +1,7 @@
 ﻿class WolvesvilleStudioBridge extends StudioBridgeTransport {
     AuthoringCommand(verb, page, action := "", row := 0, fields := unset, target := "") {
         if verb = "state"
-            return this.State()
+            return [this.State()]
         if this.macro.IsBusy() && page != "control" {
             if page = "setup" && (action = "copy" || action = "paste")
                 throw Error("Dừng macro hoặc đóng công cụ chụp trước khi nhân bản bước.")
@@ -13,6 +13,8 @@
             if !readOnly
                 return this.View(page = "program" ? "program" : "blocks")
         }
+        if page = "transmit" && !this.rules.actions.tx.HasOwnProp("pane")
+            this.rules.actions.ShowTransmit(true)
         if verb = "view" {
             if page = "library"
                 this.macro.library.Refresh()
@@ -277,14 +279,15 @@
         a := r.actions
         t := a.tx
         status := ""
-        data := ""
+        data := []
         switch page {
             case "control":
                 l.Refresh()
                 data := this.Table("windows", g.list, ["Loại", "Tiêu đề", "Tiến trình", "HWND"])
-                    . this.Listbox("images", l.images, l.files) . this.Listbox("regions", l.regions, l.areas)
+                data.Push(this.Listbox("images", l.images, l.files)*)
+                data.Push(this.Listbox("regions", l.regions, l.areas)*)
                 for item in this.SetupTasks()
-                    data .= this.Record("setupMissing", item.label, item.missingRegion ? item.region : "", item.file)
+                    data.Push(this.Record("setupMissing", item.label, item.missingRegion ? item.region : "", item.file))
                 start := 0, after := 0
                 for step in s.steps
                     if a.IsEnabled(step.group) {
@@ -292,26 +295,32 @@
                         after += step.stage = 3
                     }
                 if start != 1 || !after
-                    data .= this.Record("setupIncomplete", "Luồng phòng cần đúng một bước Bắt đầu trận và ít nhất một bước Sau trận.")
-                data .= this.Record("monitorSnapshot", this.sequence, m.background ? 1 : 0)
+                    data.Push(this.Record("setupIncomplete", "Luồng phòng cần đúng một bước Bắt đầu trận và ít nhất một bước Sau trận."))
+                data.Push(this.Record("monitorSnapshot", this.sequence, m.background ? 1 : 0))
                 for index, step in s.steps {
                     key := (step.stage = 6 ? "groupStep/" : "flow/") index
                     enabled := a.IsEnabled(step.group) && (step.stage != 6 || step.group)
-                    data .= this.Record("monitorStep", key, step.stage, s.stages[step.stage], step.label,
+                    record := this.Record("monitorStep", key, step.stage, s.stages[step.stage], step.label,
                         enabled ? 1 : 0, s.StepRecognition(step))
+                    record.id := this.StepId("monitorStep", step)
+                    data.Push(record)
                 }
                 for group in a.groups {
                     receives := ""
                     for signal in group.receives
                         receives .= (receives ? ", " : "") signal
-                    data .= this.Record("monitorGroup", group.name, m.state != "idle"
+                    data.Push(this.Record("monitorGroup", group.name, m.state != "idle"
                         && (m.scanning ? this.groupStates.Get(group.name, false) : a.IsActive(group.name)) ? 1 : 0,
                         group.receiveMode <= 2 && receives
                             ? (group.receiveMode = 2 ? "Nhận đủ " : "Nhận một trong ") receives : "",
-                        group.parent)
+                        group.parent))
                 }
-                for rule in r.rules
-                    data .= this.Record("monitorRule", rule.name, rule.group, rule.enabled ? 1 : 0)
+                for rule in r.rules {
+                    r.programs.EnsureIds(rule)
+                    record := this.Record("monitorRule", rule.name, rule.group, rule.enabled ? 1 : 0)
+                    record.id := "monitorRule/" rule.id
+                    data.Push(record)
+                }
                 activeSignals := m.scanning ? this.signalStates : a.live
                 signalNames := Map()
                 signalNames.CaseSense := "Off"
@@ -321,10 +330,11 @@
                     for name in activeSignals
                         signalNames[name] := true
                 for name in signalNames
-                    data .= this.Record("monitorSignal", name, m.state != "idle" && activeSignals.Has(name) ? 1 : 0)
+                    data.Push(this.Record("monitorSignal", name, m.state != "idle" && activeSignals.Has(name) ? 1 : 0))
             case "library":
                 status := l.status.Text
-                data := this.Listbox("images", l.images, l.files) this.Listbox("regions", l.regions, l.areas)
+                data := this.Listbox("images", l.images, l.files)
+                data.Push(this.Listbox("regions", l.regions, l.areas)*)
             case "setup":
                 status := m.sampleStatus.Text
                 data := this.Listbox("steps", m.sample)
@@ -346,34 +356,43 @@
                 status := this.blockStatus
                 data := this.BlockRecords()
             case "program":
+                if !this.HasOwnProp("programIndex")
+                    this.programIndex := 0
+                if !this.HasOwnProp("programStatus")
+                    this.programStatus := ""
                 if this.programIndex {
                     rule := r.rules[this.programIndex]
                     r.programs.EnsureIds(rule)
-                    data := this.Record("program", rule.name, r.actionTypes[rule.action], rule.group, rule.id, this.programIndex)
+                    data.Push(this.Record("program", rule.name, r.actionTypes[rule.action], rule.group, rule.id, this.programIndex))
                     if r.programs.Has(rule)
                         for item in rule.program
-                            data .= this.Record("instruction", item.depth, item.branch, item.kind, item.a, item.b, item.c,
-                                item.HasOwnProp("x") ? item.x : "", item.HasOwnProp("y") ? item.y : "", item.id)
+                            data.Push(this.Record("instruction", item.depth, item.branch, item.kind, item.a, item.b, item.c,
+                                item.HasOwnProp("x") ? item.x : "", item.HasOwnProp("y") ? item.y : "", item.id))
                 } else {
-                    data := this.Record("program", "", "")
+                    data.Push(this.Record("program", "", ""))
                     for index, rule in r.rules
-                        if !r.programs.Has(rule)
-                            data .= this.Record("programTarget", index, rule.name)
+                        if !r.programs.Has(rule) {
+                            r.programs.EnsureIds(rule)
+                            record := this.Record("programTarget", index, rule.name)
+                            record.id := "programTarget/" rule.id
+                            data.Push(record)
+                        }
                 }
-                data .= this.Record("signals", r.SignalNames()*)
-                data .= this.Record("programRegions", r.RegionNames()*)
+                data.Push(this.Record("signals", r.SignalNames()*))
+                data.Push(this.Record("programRegions", r.RegionNames()*))
                 status := this.programStatus
             default: throw Error("Trang Studio không tồn tại.")
         }
-        reply := this.Record("page", page, status) this.State() data
+        reply := [this.Record("page", page, status), this.State()]
+        reply.Push(data*)
         switch page {
-            case "step": reply .= this.Record("inspector", "step", s.editIndex, 0)
-            case "transmit": reply .= this.Record("inspector", "transmit", t.index, 0)
-            case "rule": reply .= this.Record("inspector", "action", r.ruleIndex, 0)
-            case "condition": reply .= this.Record("inspector", "condition", r.ruleIndex, r.conditionIndex)
+            case "step": reply.Push(this.Record("inspector", "step", s.editIndex, 0))
+            case "transmit": reply.Push(this.Record("inspector", "transmit", t.index, 0))
+            case "rule": reply.Push(this.Record("inspector", "action", r.ruleIndex, 0))
+            case "condition": reply.Push(this.Record("inspector", "condition", r.ruleIndex, r.conditionIndex))
         }
         if page = "setup" || page = "step" || page = "groups" || page = "transmit" || page = "rules" || page = "rule" || page = "condition"
-            reply .= this.BlockRecords()
+            reply.Push(this.BlockRecords()*)
         entries := this.Controls(page)
         if page = "control"
             for id, entry in this.Controls("library")
@@ -382,18 +401,18 @@
             kind := entry[1]
             control := entry[2]
             if kind = "checks" {
-                reply .= this.Record("field", id, kind, entry[3], "", "")
+                reply.Push(this.Record("field", id, kind, entry[3], "", ""))
                 Loop control.GetCount() {
                     row := A_Index
                     checked := control.GetNext(row - 1, "Checked") = row
-                    reply .= this.Record("check", id, checked, control.GetText(row, 1))
+                    reply.Push(this.Record("check", id, checked, control.GetText(row, 1)))
                 }
             } else {
                 value := kind = "editable" && control.kind = "combo" ? control.Text : control.Value
                 hint := entry.Length > 3 && entry[4] is String ? entry[4] : ""
-                reply .= this.Record("field", id, kind, entry[3], value, hint)
+                reply.Push(this.Record("field", id, kind, entry[3], value, hint))
                 if entry.Length > 3 && entry[4] is Array
-                    reply .= this.Record("options", id, entry[4]*)
+                    reply.Push(this.Record("options", id, entry[4]*))
             }
         }
         return reply
@@ -786,37 +805,47 @@
         s := m.setup
         r := this.rules
         a := r.actions
-        reply := ""
+        reply := []
         for task in this.SetupTasks()
-            reply .= this.Record("setupMissing", task.label, task.missingRegion ? task.region : "", task.file)
+            reply.Push(this.Record("setupMissing", task.label, task.missingRegion ? task.region : "", task.file))
         for index, stage in s.stages
-            reply .= this.Record("stage", index, stage)
-        for index, step in s.steps
-            reply .= this.Record("blockStep", index, step.stage, step.label, step.group, step.source,
+            reply.Push(this.Record("stage", index, stage))
+        for index, step in s.steps {
+            record := this.Record("blockStep", index, step.stage, step.label, step.group, step.source,
                 step.source = 1 ? step.file : step.pattern, step.region, step.wait, a.IsEnabled(step.group), s.ReceiveName(step))
+            record.id := this.StepId("blockStep", step)
+            reply.Push(record)
+        }
         for index, group in a.groups {
-            reply .= this.Record("blockGroup", index, group.name, group.parent, group.enabled, group.receiveMode, group.receives*)
-            if stage := a.RoomStage(group)
-                reply .= this.Record("blockGroupRoom", index, stage)
+            reply.Push(this.Record("blockGroup", index, group.name, group.parent, group.enabled, group.receiveMode, group.receives*))
+            if stage := a.RoomStage(group) {
+                record := this.Record("blockGroupRoom", index, stage)
+                record.id := "blockGroupRoom/" group.name
+                reply.Push(record)
+            }
         }
         for index, item in a.tx.items
-            reply .= this.Record("blockTransmit", index, item.name, item.owner, a.tx.modes[item.mode],
-                item.source, item.region, item.value, item.stop)
+            reply.Push(this.Record("blockTransmit", index, item.name, item.owner, a.tx.modes[item.mode],
+                item.source, item.region, item.value, item.stop))
         for index, rule in r.rules {
             r.programs.EnsureIds(rule)
-            reply .= this.Record("blockRule", index, rule.name, rule.group, r.modes[rule.mode],
+            reply.Push(this.Record("blockRule", index, rule.name, rule.group, r.modes[rule.mode],
                 r.actionTypes[rule.action], rule.target, rule.after, rule.enabled,
-                r.programs.Has(rule) ? rule.program.Length : 0, rule.id, rule.action = 2 ? r.RuleSignalName(rule) : "")
-            for number, condition in rule.conditions
-                reply .= this.Record("blockCondition", index, number, (r.IsNegated(condition) ? "NOT · " : "") r.types[condition.kind],
+                r.programs.Has(rule) ? rule.program.Length : 0, rule.id, rule.action = 2 ? r.RuleSignalName(rule) : ""))
+            for number, condition in rule.conditions {
+                record := this.Record("blockCondition", index, number, (r.IsNegated(condition) ? "NOT · " : "") r.types[condition.kind],
                     condition.region, condition.value, condition.gate, condition.enabled, condition.kind)
+                record.id := "blockCondition/" WolvesvilleJson.Dump([rule.id, condition.kind, condition.region,
+                    condition.value, condition.gate, r.IsNegated(condition)])
+                reply.Push(record)
+            }
         }
         m.library.Refresh()
         for index, file in m.library.files
-            reply .= this.Record("blockImage", index, file, m.library.sampleCounts[index])
+            reply.Push(this.Record("blockImage", index, file, m.library.sampleCounts[index]))
         for index, name in m.library.areas {
             area := r.regions[name]
-            reply .= this.Record("blockRegion", index, name, area.x, area.y, area.w, area.h)
+            reply.Push(this.Record("blockRegion", index, name, area.x, area.y, area.w, area.h))
         }
         return reply
     }
@@ -824,29 +853,105 @@
     Table(id, control, columns, selected?) {
         if !IsSet(selected)
             selected := control.GetNext()
-        reply := this.Record("table", id, selected, columns*)
+        reply := [this.Record("table", id, selected, columns*)]
         Loop control.GetCount() {
             row := A_Index
             cells := []
             Loop columns.Length
                 cells.Push(control.GetText(row, A_Index))
-            reply .= this.Record("row", id, "", cells*)
+            record := this.Record("row", id, "", cells*)
+            if id = "rules" && row <= this.rules.rules.Length {
+                rule := this.rules.rules[row]
+                this.rules.programs.EnsureIds(rule)
+                record.id := "row/rules/" rule.id
+            }
+            reply.Push(record)
         }
         return reply
     }
 
     Listbox(id, control, keys := []) {
-        reply := this.Record("table", id, control.Value, "")
+        reply := [this.Record("table", id, control.Value, "")]
         items := control.items
-        for index, name in items
-            reply .= this.Record("row", id, index <= keys.Length ? keys[index] : name, name)
+        for index, name in items {
+            record := this.Record("row", id, index <= keys.Length ? keys[index] : name, name)
+            if id = "steps" && index <= this.macro.steps.Length
+                record.id := this.StepId("row/steps", this.macro.steps[index])
+            reply.Push(record)
+        }
         return reply
     }
 
-    Record(values*) {
-        strings := []
-        for value in values
-            strings.Push(String(value))
-        return WolvesvilleJson.Dump(strings) Chr(10)
+    StepId(kind, step) {
+        return kind "/" WolvesvilleJson.Dump([step.stage, step.label, step.group, step.source, step.file,
+            step.region, step.pattern, this.macro.setup.ReceiveName(step)])
+    }
+
+    Record(kind, values*) {
+        static shape := Map(
+            "page",            "page status",
+            "state",           "status capturing message liveStatus boundTarget windowStatus canStart canPause canStop canBind canUnbind canOffscreen canRestore libraryStatus pickedPoint completedQuickCapture",
+            "setupMissing",    "label region file",
+            "setupIncomplete", "message",
+            "monitorSnapshot", "sequence background",
+            "monitorStep",     "scanKey stage stageName label enabled recognition",
+            "monitorGroup",    "name active receive parent",
+            "monitorRule",     "name group enabled",
+            "monitorSignal",   "name active",
+            "program",         "name action group ruleId index",
+            "instruction",     "depth branch kind a b c x y blockId",
+            "programTarget",   "index name",
+            "signals",         "*values",
+            "programRegions",  "*values",
+            "inspector",       "kind index target",
+            "field",           "fieldId kind label value hint",
+            "check",           "fieldId checked label",
+            "options",         "fieldId *values",
+            "stage",           "index name",
+            "blockStep",       "index stage label group source value region wait enabled receive",
+            "blockGroup",      "index name parent enabled receiveMode *receives",
+            "blockGroupRoom",  "index stage",
+            "blockTransmit",   "index name owner mode source region value stop",
+            "blockRule",       "index name group mode action target after enabled programLength ruleId outputSignal",
+            "blockCondition",  "index number title region value gate enabled kind",
+            "blockImage",      "index file sampleCount",
+            "blockRegion",     "index name x y width height",
+            "table",           "tableId selected *columns",
+            "row",             "tableId key *cells")
+        if shape[kind] is String
+            shape[kind] := StrSplit(shape[kind], " ")
+        names := shape[kind]
+        fields := Map()
+        for index, name in names {
+            if SubStr(name, 1, 1) = "*" {
+                items := []
+                Loop Max(0, values.Length - index + 1)
+                    items.Push(String(values[index + A_Index - 1]))
+                fields[SubStr(name, 2)] := items
+            } else if index <= values.Length
+                fields[name] := String(values[index])
+        }
+        return {kind: kind, id: this.RecordId(kind, fields), fields: fields}
+    }
+
+    RecordId(kind, fields) {
+        switch kind {
+            case "blockRule", "program": return kind "/" fields.Get("ruleId", "empty")
+            case "instruction": return kind "/" fields["blockId"]
+            case "blockImage": return kind "/" fields["file"]
+            case "field", "options": return kind "/" fields["fieldId"]
+            case "check": return kind "/" WolvesvilleJson.Dump([fields["fieldId"], fields["label"]])
+            case "table": return kind "/" fields["tableId"]
+            case "row":
+                table := fields["tableId"], cells := fields["cells"]
+                key := fields["key"] || !cells.Length ? fields["key"]
+                    : table = "windows" ? cells[4]
+                    : table = "conditions" ? WolvesvilleJson.Dump(cells) : cells[1]
+                return kind "/" WolvesvilleJson.Dump([table, key])
+            case "monitorGroup", "monitorRule", "monitorSignal", "stage", "blockGroup", "blockTransmit", "blockRegion":
+                return kind "/" fields["name"]
+            case "setupMissing": return kind "/" WolvesvilleJson.Dump([fields["label"], fields["region"], fields["file"]])
+            default: return kind
+        }
     }
 }

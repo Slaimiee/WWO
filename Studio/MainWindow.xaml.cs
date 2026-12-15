@@ -209,22 +209,20 @@ public partial class MainWindow : Window
         }
         try
         {
-            var response = await worker.RequestAsync(new ScenarioAdapter.Request(request, program));
+            var response = await worker.RequestSnapshotAsync(new ScenarioAdapter.Request(request, program));
             if (closing || connection != worker)
                 return;
             if (render)
             {
-                records = response;
+                records = response.EditorRows();
                 ApplyMonitorSnapshot(response);
                 Render();
             }
-            var state = response.FirstOrDefault(row => row[0] == "state");
-            if (state is not null)
-            {
+            var state = response.State;
+            if (response.RunId.Length == 0 || response.RunId != finishedWorkspaceRunId)
                 UpdateState(state);
-                if (request[0] is ["deleteSample", ..] or ["do", "library", "deleteImage" or "deleteRegion" or "renameImage" or "renameRegion", ..])
-                    ShowNotice(state[14]);
-            }
+            if (request[0] is ["deleteSample", ..] or ["do", "library", "deleteImage" or "deleteRegion" or "renameImage" or "renameRegion", ..])
+                ShowNotice(state.LibraryStatus);
         }
         catch (OperationCanceledException) when (!closing && connection == worker)
         {
@@ -257,42 +255,43 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateState(string[] state)
+    private void UpdateState(ScenarioAdapter.RuntimeState state)
     {
-        running = state[1] != "idle";
-        var capturing = state[2] == "1";
-        Connection.Text = capturing ? "Đang chọn vùng" : state[1] switch
+        running = state.Status != "idle";
+        var capturing = state.Capturing;
+        Connection.Text = capturing ? "Đang chọn vùng" : state.Status switch
         {
             "running" => "Đang chạy", "paused" => "Tạm ngưng", _ => "Đã kết nối AHK"
         };
         foreach (var item in navigation)
             item.Value.IsEnabled = !capturing;
-        StatusLine.Text = page == "control" ? state[6] : "";
+        StatusLine.Text = page == "control" ? state.WindowStatus : "";
         if (boundStatus is not null)
-            boundStatus.Text = state[5];
+            boundStatus.Text = state.BoundTarget;
         if (macroStatus is not null)
-            macroStatus.Text = state[3];
+            macroStatus.Text = state.Message;
         if (liveStatus is not null)
-            liveStatus.Text = state[4];
-        UpdateMonitor(state);
-        foreach (var (key, index) in new[] { ("start", 7), ("pause", 8), ("stop", 9), ("bind", 10), ("unlock", 11),
-            ("offscreen", 12), ("bottom", 12), ("restore", 13) })
+            liveStatus.Text = state.LiveStatus;
+        UpdateMonitor(state.Message);
+        foreach (var (key, enabled) in new[] { ("start", state.CanStart), ("pause", state.CanPause), ("stop", state.CanStop),
+            ("bind", state.CanBind), ("unlock", state.CanUnbind), ("offscreen", state.CanOffscreen),
+            ("bottom", state.CanOffscreen), ("restore", state.CanRestore) })
             if (controls.TryGetValue(key, out var button))
-                button.IsEnabled = state[index] == "1";
+                button.IsEnabled = enabled;
         if (controls.TryGetValue("pause", out var pause))
-            pause.Content = state[1] == "paused" ? "Tiếp tục" : "Tạm ngưng";
+            pause.Content = state.Status == "paused" ? "Tiếp tục" : "Tạm ngưng";
         if (restoringCapture && !capturing)
         {
             var refreshRunChecklist = startAfterCapture;
-            var resume = refreshRunChecklist && state.Length > 16 && state[16] == "1";
+            var resume = refreshRunChecklist && state.CompletedQuickCapture;
             startAfterCapture = false;
-            ShowNotice(state[14]);
+            ShowNotice(state.LibraryStatus);
             RestoreWindow();
             var picked = pointPicked;
             pointPicked = null;
-            if (picked is not null && state.Length > 15)
+            if (picked is not null)
             {
-                var point = state[15].Split(',');
+                var point = state.PickedPoint.Split(',');
                 if (point.Length == 2 && int.TryParse(point[0], CultureInfo.InvariantCulture, out var x)
                     && int.TryParse(point[1], CultureInfo.InvariantCulture, out var y))
                     picked(x, y);
@@ -300,7 +299,7 @@ public partial class MainWindow : Window
             if (page is "control" or "library" or "blocks" or "step" or "transmit" or "rule" or "condition")
             {
                 var capturePage = page;
-                var captureNote = state[14];
+                var captureNote = state.LibraryStatus;
                 var inspector = records.FirstOrDefault(row => row[0] == "inspector");
                 _ = Dispatcher.InvokeAsync(async () =>
                 {

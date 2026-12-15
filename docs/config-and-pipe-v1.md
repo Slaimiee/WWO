@@ -12,7 +12,7 @@
 
 Runtime chỉ tạo cửa sổ cho lớp phủ chụp vùng. `wolvesville-authoring-state.ahk` giữ trạng thái tương thích của trình biên tập trong RAM. Không có form Windows cho mô hình này.
 
-JSON Lines sử dụng `GET_AUTHORING_VIEW` với tên trang và `EDIT_AUTHORING_ITEM` với tên trang, hành động, chỉ số và object trường. Phản hồi `AUTHORING_VIEW` nhóm dữ liệu theo mục. Studio vẫn ánh xạ dữ liệu đó cho trình biên tập hiện có. Kịch bản chạy qua `SYNC_CONFIG`. `EVENT_GROUP_UPDATE` báo thay đổi trạng thái nhóm cùng các sự kiện tín hiệu và khối. Bước tách toàn bộ giao dịch biên tập sang model JSON của WPF vẫn còn.
+JSON Lines sử dụng `GET_AUTHORING_VIEW` với tên trang và `EDIT_AUTHORING_ITEM` với tên trang, hành động, chỉ số và object trường. Phản hồi `AUTHORING_VIEW` phiên bản 1 chứa `revision`, `runId` và danh sách bản ghi `kind`, `id`, `fields`. Các nhóm trường có tên dùng chung cho các trang. Studio đọc trạng thái phiên và Giám sát từ các trường có tên. Một số điều khiển WPF tạo hàng hiển thị từ bản ghi ngay trong trình biên tập. Kịch bản chạy qua `SYNC_CONFIG`. Studio kiểm tra ACK `SYNCED` có đúng revision trước khi gửi `CMD_START`. `EVENT_GROUP_UPDATE` báo thay đổi trạng thái nhóm cùng các sự kiện tín hiệu và khối.
 
 ### Ghi thao tác và trích xuất nhận diện
 

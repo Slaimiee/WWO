@@ -38,7 +38,7 @@ public partial class MainWindow
             {
                 await Task.Delay(100, timeout.Token);
                 var state = await worker.SendAsync("GET_AUTHORING_VIEW", new { page = "state" }, timeout.Token);
-                if (state.GetProperty("sections").GetProperty("state")[0][0].GetString() == "idle")
+                if (ScenarioAdapter.DecodeAuthoringView(state).State.Status == "idle")
                     break;
             }
             if (!closing && connection == worker)
@@ -176,31 +176,34 @@ public partial class MainWindow
         }
     }
 
-    private void UpdateMonitor(string[] state)
+    private void UpdateMonitor(string message)
     {
-        if (state[3] != lastRuntimeNote)
+        if (message != lastRuntimeNote)
         {
-            lastRuntimeNote = state[3];
-            if (state[3].Contains("lỗi", StringComparison.OrdinalIgnoreCase) || state[3].Contains("thiếu", StringComparison.OrdinalIgnoreCase))
-                AppendMonitorProblem(state[3]);
+            lastRuntimeNote = message;
+            if (message.Contains("lỗi", StringComparison.OrdinalIgnoreCase) || message.Contains("thiếu", StringComparison.OrdinalIgnoreCase))
+                AppendMonitorProblem(message);
             else
-                AppendMonitorEntry(state[3]);
+                AppendMonitorEntry(message);
         }
     }
 
-    private void ApplyMonitorSnapshot(List<string[]> response)
+    private void ApplyMonitorSnapshot(ScenarioAdapter.AuthoringView response)
     {
-        var snapshot = response.FirstOrDefault(row => row[0] == "monitorSnapshot");
-        if (snapshot is null || !long.TryParse(snapshot[1], CultureInfo.InvariantCulture, out var sequence) || sequence < workspaceSequence)
+        var snapshot = response.OfKind("monitorSnapshot").FirstOrDefault();
+        if (snapshot is null || !long.TryParse(snapshot.Text("sequence"), CultureInfo.InvariantCulture, out var sequence)
+            || sequence < workspaceSequence || sequence < monitorSnapshotSequence
+            || (response.RunId.Length != 0 && response.RunId == finishedWorkspaceRunId)
+            || (workspaceRunId is not null && (response.RunId != workspaceRunId || response.Revision != workspaceRevision)))
             return;
         monitorSnapshotSequence = sequence;
         liveGroups.Clear();
-        foreach (var row in response.Where(row => row[0] == "monitorGroup"))
-            liveGroups[row[1]] = row[2] == "1";
+        foreach (var group in response.OfKind("monitorGroup"))
+            liveGroups[group.Text("name")] = group.Text("active") == "1";
         var previous = new Dictionary<string, string?>(runtimeSignals, StringComparer.OrdinalIgnoreCase);
         runtimeSignals.Clear();
-        foreach (var row in response.Where(row => row[0] == "monitorSignal" && row[2] == "1"))
-            runtimeSignals[row[1]] = previous.GetValueOrDefault(row[1]);
+        foreach (var signal in response.OfKind("monitorSignal").Where(item => item.Text("active") == "1"))
+            runtimeSignals[signal.Text("name")] = previous.GetValueOrDefault(signal.Text("name"));
     }
 
     private void AppendMonitorProblem(string? text)

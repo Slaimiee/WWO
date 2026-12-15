@@ -389,16 +389,21 @@ class StudioBridgeTransport {
             x: area.x - client.x, y: area.y - client.y, regionWidth: area.w, regionHeight: area.h}
     }
 
-    AuthoringView(response) {
-        sections := Map()
-        for line in StrSplit(RTrim(response, Chr(10)), Chr(10)) {
-            record := WolvesvilleJson.Parse(line)
-            kind := record.RemoveAt(1)
-            if !sections.Has(kind)
-                sections[kind] := []
-            sections[kind].Push(record)
+    AuthoringView(records) {
+        used := Map()
+        for record in records {
+            key := record.id
+            if used.Has(key) {
+                number := used[key] + 1
+                used[key] := number
+                while used.Has(key "/" number)
+                    number += 1
+                record.id := key "/" number
+            }
+            used[record.id] := 1
         }
-        return {type: "AUTHORING_VIEW", sections: sections}
+        return {type: "AUTHORING_VIEW", version: 1, revision: this.revision,
+            runId: this.macro.state = "idle" ? "" : this.runId, records: records}
     }
 
     NativeConfig(document) {

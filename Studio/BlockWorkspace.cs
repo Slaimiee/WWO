@@ -30,6 +30,7 @@ public partial class MainWindow
     private readonly Dictionary<string, string> recognitionErrors = new(StringComparer.Ordinal);
     private readonly List<(Border Tile, string Id, bool Signal, TextBlock Status)> runtimeTiles = [];
     private string? workspaceRunId;
+    private string? finishedWorkspaceRunId;
     private int workspaceRevision;
     private long workspaceSequence;
     private bool workspacePaused;
@@ -38,13 +39,19 @@ public partial class MainWindow
     {
         if (closing || update.Sequence <= workspaceSequence)
             return;
+        if (update.Type != "EVENT_RUN_STATE"
+            && (update.RunId != workspaceRunId || update.Revision != workspaceRevision))
+            return;
         workspaceSequence = update.Sequence;
         if (update.Type == "EVENT_RUN_STATE")
         {
             if (update.State == "idle")
             {
                 if (update.RunId == workspaceRunId)
+                {
+                    finishedWorkspaceRunId = update.RunId;
                     ClearWorkspaceFeedback();
+                }
                 return;
             }
             if (update.RunId != workspaceRunId || update.Revision != workspaceRevision)
@@ -67,8 +74,6 @@ public partial class MainWindow
         }
         else
         {
-            if (update.RunId != workspaceRunId || update.Revision != workspaceRevision)
-                return;
             if (update.Scan is { } scan)
             {
                 monitorScan = scan;

@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 
 namespace WolvesvilleStudio;
 
-internal static class ScenarioAdapter
+internal static partial class ScenarioAdapter
 {
     internal sealed record Request(string[][] Rows, JsonElement? Program = null);
     internal sealed record RuntimeEvent(string Type, string RunId, int Revision, long Sequence,

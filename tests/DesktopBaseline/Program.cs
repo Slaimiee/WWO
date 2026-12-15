@@ -8,7 +8,7 @@ using WolvesvilleStudio;
 
 namespace DesktopBaseline;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     private static int Main(string[] args)
@@ -42,6 +42,7 @@ internal static class Program
 
     private static TestCase[] Cases() =>
     [
+        new("AUTHOR-01-roundtrip", "Custom", CheckAuthoring, Background: true, InspectorOnly: true),
         new("LP-01-play", "Play", async t => await t.Clicks("Play", "Custom", "Create", "Start")),
         new("LP-01-custom", "Custom", async t => await t.Clicks("Custom", "Create", "Start")),
         new("LP-01-create", "Create", async t => await t.Clicks("Create", "Start")),
@@ -78,7 +79,7 @@ internal static class Program
             await t.Clicks("Start");
             await Session.Wait(() => t.Log.Events.Any(item => item.Type == "EVENT_TX_UPDATE"
                 && item.Key == "Start-ready" && item.State == "active"), "Start-ready active");
-        }, Gate: true),
+        }, Gate: true, Background: true),
         new("TX-02-after", "Start", async t =>
         {
             await t.Clicks("Start");
@@ -154,7 +155,7 @@ internal static class Program
             await Session.Wait(() => t.Log.Events.Any(item => item.Scan?.Stage == "Trong trận"), "in-match scan");
             await t.Stop();
             await t.NoClicks(300);
-        }),
+        }, Background: true),
         new("CAP-01-base", "Custom", async t => await t.Clicks("Custom", "Create", "Start")),
         new("CAP-01-scaled", "Custom", async t => await t.Clicks("Custom", "Create", "Start"), Scale: 75),
         new("CAP-01-covered", "Custom", async t => await t.Clicks("Custom", "Create", "Start"), Background: true),
@@ -461,6 +462,8 @@ internal static class Program
             rules.Add(Rule("Vote highest", "auto", "", Condition(6, "", "Voting"), Condition(8, "vote*", "Voting")));
         if (test.Id == "GAME-02-hand")
             rules.Add(Rule("Vote highest hand", "auto", "", Condition(6, "", "Voting"), Condition(8, "hand*", "hand")));
+        if (test.Id == "AUTHOR-01-roundtrip")
+            rules.Add(AuthoringRule());
         var groups = new List<object> { Group("Start-parent", "", "Start-ready"), Group("Start-child", "Start-parent"),
             Group("Wolf", "", "Wolf-role") };
         var transmits = new List<object> { Transmit("Start-ready", "gate", "READY"), Transmit("End-ready", "gate", "READY"),
@@ -480,7 +483,7 @@ internal static class Program
                 mode = 1, stop = "" });
         var scenario = new
         {
-            format = "studio-compat-2",
+            format = test.Id == "AUTHOR-01-roundtrip" ? "studio-compat-1" : "studio-compat-2",
             scan = new { interval = 200, tolerance = 8, phaseRegion = "phase", timeRegion = "", background = test.Background ? 1 : 0 },
             regions, setup,
             groups, transmits,
@@ -595,14 +598,14 @@ internal static class Program
             worker.EventReceived += log.Receive;
             log.Connected = true;
             var view = await Control("refresh");
-            var windows = view.Where(row => row is ["row", "windows", _, ..]).ToArray();
+            var windows = view.OfKind("row").Where(row => row.Text("tableId") == "windows")
+                .Select(row => row.Values("cells").ToArray()).ToArray();
             var expectedHandle = $"0x{long.Parse(handle, CultureInfo.InvariantCulture):X}";
-            var row = Array.FindIndex(windows, candidate => candidate.Length >= 7
-                && candidate[4] == title && candidate[6] == expectedHandle) + 1;
+            var row = Array.FindIndex(windows, candidate => candidate.Length >= 4
+                && candidate[1] == title && candidate[3] == expectedHandle) + 1;
             if (row == 0)
                 throw new InvalidOperationException("Fixture HWND not found in Studio; no window was bound.");
-            var binding = (await Control("bind", row.ToString(CultureInfo.InvariantCulture)))
-                .Single(record => record[0] == "state")[5];
+            var binding = (await Control("bind", row.ToString(CultureInfo.InvariantCulture))).State.BoundTarget;
             if (!binding.EndsWith($" {expectedHandle} — {title}", StringComparison.Ordinal))
                 throw new InvalidOperationException("Studio did not confirm the fixture binding; no macro was started.");
             if (test.Background)
@@ -631,10 +634,24 @@ internal static class Program
             }
         }
 
-        private async Task<List<string[]>> Control(string action, string row = "0")
+        private async Task<ScenarioAdapter.AuthoringView> Control(string action, string row = "0")
         {
             log.Write("command", new { action, row });
-            return await worker!.RequestAsync(new ScenarioAdapter.Request([["do", "control", action, row]]));
+            return await worker!.RequestSnapshotAsync(new ScenarioAdapter.Request([["do", "control", action, row]]));
+        }
+
+        internal string Profile => profile;
+
+        internal Task<ScenarioAdapter.AuthoringView> Authoring(params string[][] rows) =>
+            worker!.RequestSnapshotAsync(new ScenarioAdapter.Request(rows));
+
+        internal Task<ScenarioAdapter.AuthoringView> SaveProgram(JsonElement program) =>
+            worker!.RequestSnapshotAsync(new ScenarioAdapter.Request([["do", "program", "save", "1"]], program));
+
+        internal async Task<JsonElement> Send(string type, object body)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            return await worker!.SendAsync(type, body, timeout.Token);
         }
 
         internal async Task Set(string state)
@@ -693,9 +710,8 @@ internal static class Program
             var end = Stopwatch.StartNew();
             while (end.Elapsed < TimeSpan.FromSeconds(10))
             {
-                var state = (await worker!.RequestAsync(new ScenarioAdapter.Request([["state"]])))
-                    .Single(row => row[0] == "state");
-                var detail = state[4];
+                var state = await Authoring(["state"]);
+                var detail = state.State.LiveStatus;
                 log.Write("phase-snapshot", detail);
                 if (detail.Contains("Timer " + phase, StringComparison.OrdinalIgnoreCase))
                     return;

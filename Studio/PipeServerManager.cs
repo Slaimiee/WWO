@@ -27,6 +27,7 @@ internal sealed class PipeServerManager : IDisposable
     private readonly HashSet<string> pendingPrograms = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim writer = new(1);
+    private readonly SemaphoreSlim authoringGate = new(1);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> pending = new();
     private readonly TaskCompletionSource<int> hello = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int disposed;
@@ -110,71 +111,79 @@ internal sealed class PipeServerManager : IDisposable
 
     public void GrantForeground() => AllowSetForegroundWindow(engine.Id);
 
-    public async Task<List<string[]>> RequestAsync(ScenarioAdapter.Request request)
+    public async Task<ScenarioAdapter.AuthoringView> RequestSnapshotAsync(ScenarioAdapter.Request request)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await authoringGate.WaitAsync(timeout.Token).ConfigureAwait(false);
+        try { return await RequestSnapshotCoreAsync(request, timeout.Token).ConfigureAwait(false); }
+        finally { authoringGate.Release(); }
+    }
+
+    private async Task<ScenarioAdapter.AuthoringView> RequestSnapshotCoreAsync(
+        ScenarioAdapter.Request request, CancellationToken token)
+    {
         var rows = request.Rows;
         var command = rows[0];
         if (command is ["deleteSample", var file, var number])
         {
-            await SendAsync("DELETE_IMAGE_SAMPLE", new { file, number = int.Parse(number, System.Globalization.CultureInfo.InvariantCulture) }, timeout.Token);
-            return await RequestViewAsync([["view", "control"]], timeout.Token);
+            await SendAsync("DELETE_IMAGE_SAMPLE", new { file, number = int.Parse(number, System.Globalization.CultureInfo.InvariantCulture) }, token);
+            return await RequestViewAsync([["view", "control"]], token);
         }
         if (command[0] == "draft")
         {
-            var validated = await SendAsync("VALIDATE_PROGRAM", new { program = request.Program!.Value }, timeout.Token);
+            var validated = await SendAsync("VALIDATE_PROGRAM", new { program = request.Program!.Value }, token);
             var scenario = JsonNode.Parse(savedConfig.GetRawText())!.AsObject();
             var rule = scenario["rules"]!.AsArray().OfType<JsonObject>()
                 .SingleOrDefault(item => item["id"]?.GetValue<string>() == command[1])
                 ?? throw new InvalidOperationException("Luật đã thay đổi. Mở lại workspace trước khi lưu.");
             rule["program"] = JsonNode.Parse(validated.GetProperty("program").GetRawText());
-            await PersistConfigAsync(JsonSerializer.SerializeToElement(scenario), timeout.Token);
+            await PersistConfigAsync(JsonSerializer.SerializeToElement(scenario), token);
             draftPending = true;
             pendingPrograms.Add(command[1]);
-            return WithDraft(await RequestViewAsync([["do", "program", "inspect", "0"]], timeout.Token));
+            return WithDraft(await RequestViewAsync([["do", "program", "inspect", "0"]], token));
         }
         if (draftPending && command[0] == "do" && command[1] != "control")
         {
-            var current = await RequestViewAsync([["state"]], timeout.Token);
-            var runtime = current.First(row => row[0] == "state");
-            if (runtime[1] == "idle" && runtime[2] == "0")
-                await ApplyDraftAsync(timeout.Token);
+            var current = await RequestViewAsync([["state"]], token);
+            if (current.State is { Status: "idle", Capturing: false })
+                await ApplyDraftAsync(token);
         }
         if (command.Length == 4 && command[0] == "do" && command[1] == "control")
         {
             if (command[2] == "stop")
-                await SendAsync("CMD_STOP", new { }, timeout.Token);
+                await SendAsync("CMD_STOP", new { }, token);
             else if (command[2] == "pause")
-                await SendAsync("CMD_PAUSE", new { paused = !paused }, timeout.Token);
+                await SendAsync("CMD_PAUSE", new { paused = !paused }, token);
             else if (command[2] == "start")
             {
                 if (!draftPending)
-                    await SaveConfigAsync(timeout.Token);
-                await SyncConfigAsync(timeout.Token);
+                    await SaveConfigAsync(token);
+                var appliedRevision = await SyncConfigAsync(token);
+                using var guard = AcquireProfileGuard();
+                await VerifyProfileRevisionAsync(token);
                 draftPending = false;
                 pendingPrograms.Clear();
-                await SendAsync("CMD_START", new { revision }, timeout.Token);
+                await SendAsync("CMD_START", new { revision = appliedRevision }, token);
             }
             if (command[2] is "stop" or "pause" or "start")
                 rows = [["view", "control"]];
         }
         var reply = command is ["do", "program", "save", var target]
-            ? ReadRows(await SendAsync("SAVE_PROGRAM", new { target = int.Parse(target, System.Globalization.CultureInfo.InvariantCulture),
-                program = request.Program!.Value }, timeout.Token))
-            : await RequestViewAsync(rows, timeout.Token);
-        var state = reply.FirstOrDefault(row => row[0] == "state");
-        if (state is { Length: > 2 })
-            paused = state[1] == "paused";
-        var capturing = state is { Length: > 2 } && state[2] == "1";
-        if (draftPending && state is { Length: > 2 } && state[1] == "idle" && !capturing)
+            ? ScenarioAdapter.DecodeAuthoringView(await SendAsync("SAVE_PROGRAM", new { target = int.Parse(target, System.Globalization.CultureInfo.InvariantCulture),
+                program = request.Program!.Value }, token))
+            : await RequestViewAsync(rows, token);
+        var state = reply.State;
+        paused = state.Status == "paused";
+        var capturing = state.Capturing;
+        if (draftPending && state.Status == "idle" && !capturing)
         {
-            await ApplyDraftAsync(timeout.Token);
+            await ApplyDraftAsync(token);
             if (command[0] == "view")
-                reply = await RequestViewAsync(rows, timeout.Token);
+                reply = await RequestViewAsync(rows, token);
         }
-        else if (!draftPending && state is { Length: > 2 } && state[1] == "idle"
+        else if (!draftPending && state.Status == "idle"
             && ((command[0] == "do" && command[1] != "control" && !capturing) || (capturePending && !capturing)))
-            await SaveConfigAsync(timeout.Token);
+            await SaveConfigAsync(token);
         capturePending = capturing;
         return draftPending ? WithDraft(reply) : reply;
     }
@@ -186,30 +195,47 @@ internal sealed class PipeServerManager : IDisposable
         pendingPrograms.Clear();
     }
 
-    private Task<JsonElement> SyncConfigAsync(CancellationToken token)
+    private Task<int> SyncConfigAsync(CancellationToken token)
     {
         var stored = ScenarioPrograms.ToStorage(JsonNode.Parse(savedConfig.GetRawText())!.AsObject());
-        return SendAsync("SYNC_CONFIG", new { revision, scenario = stored }, token);
+        return SendSnapshotAsync(stored, token);
     }
 
-    private List<string[]> WithDraft(List<string[]> reply)
+    private async Task<int> SendSnapshotAsync(object scenario, CancellationToken token)
     {
-        var selected = reply.FirstOrDefault(row => row[0] == "program" && row.Length > 4);
-        if (selected is null || !pendingPrograms.Contains(selected[4]))
+        var expectedRevision = revision;
+        var acknowledged = await SendAsync("SYNC_CONFIG", new { revision = expectedRevision, scenario }, token).ConfigureAwait(false);
+        if (acknowledged.GetProperty("type").GetString() != "SYNCED"
+            || acknowledged.GetProperty("apply").GetString() != "immediate"
+            || acknowledged.GetProperty("revision").GetInt32() != expectedRevision)
+            throw new IOException("AutoHotkey chưa xác nhận đúng phiên bản kịch bản.");
+        return expectedRevision;
+    }
+
+    private ScenarioAdapter.AuthoringView WithDraft(ScenarioAdapter.AuthoringView reply)
+    {
+        var selected = reply.OfKind("program").FirstOrDefault();
+        var ruleId = selected?.Text("ruleId") ?? "";
+        if (!pendingPrograms.Contains(ruleId))
             return reply;
         var rule = savedConfig.GetProperty("rules").EnumerateArray()
-            .Single(item => item.GetProperty("id").GetString() == selected[4]);
-        reply.First(row => row[0] == "page")[2] = "Đã lưu bản nháp. Macro hiện tại vẫn chạy theo cấu hình đã nạp.";
-        reply.RemoveAll(row => row[0] == "instruction");
+            .Single(item => item.GetProperty("id").GetString() == ruleId);
+        var records = reply.Records.Where(item => item.Kind != "instruction").Select(item => item.Kind == "page"
+            ? ScenarioAdapter.MakeRecord(item.Kind, item.Id, new { page = item.Text("page"),
+                status = "Đã lưu bản nháp. Macro hiện tại vẫn chạy theo cấu hình đã nạp." })
+            : item).ToList();
         if (!rule.TryGetProperty("program", out var program))
-            return reply;
+            return reply with { Records = records };
         foreach (var block in program.EnumerateArray())
         {
             string Field(string key) => block.TryGetProperty(key, out var field) ? field.ToString() : "";
-            reply.Add(["instruction", Field("depth"), Field("branch"), Field("kind"), Field("a"),
-                Field("b"), Field("c"), Field("x"), Field("y"), Field("id")]);
+            records.Add(ScenarioAdapter.MakeRecord("instruction", Field("id"), new
+            {
+                depth = Field("depth"), branch = Field("branch"), kind = Field("kind"), a = Field("a"),
+                b = Field("b"), c = Field("c"), x = Field("x"), y = Field("y"), blockId = Field("id")
+            }));
         }
-        return reply;
+        return reply with { Records = records };
     }
 
     private async Task LoadConfigAsync(CancellationToken token)
@@ -228,7 +254,7 @@ internal sealed class PipeServerManager : IDisposable
             && (!rule.TryGetProperty("program", out var blocks) || blocks.EnumerateArray().All(block => block.TryGetProperty("id", out _)))))
             await SyncConfigAsync(token).ConfigureAwait(false);
         else
-            await SendAsync("SYNC_CONFIG", new { revision, scenario = savedConfig }, token).ConfigureAwait(false);
+            await SendSnapshotAsync(savedConfig, token).ConfigureAwait(false);
         await SaveConfigAsync(token).ConfigureAwait(false);
     }
 
@@ -240,15 +266,10 @@ internal sealed class PipeServerManager : IDisposable
 
     private async Task PersistConfigAsync(JsonElement config, CancellationToken token)
     {
+        using var guard = AcquireProfileGuard();
+        await VerifyProfileRevisionAsync(token).ConfigureAwait(false);
         if (savedConfig.ValueKind != JsonValueKind.Undefined && JsonElement.DeepEquals(config, savedConfig))
             return;
-        using var guard = new FileStream(scenarioPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        if (File.Exists(scenarioPath))
-        {
-            using var current = JsonDocument.Parse(await File.ReadAllBytesAsync(scenarioPath, token).ConfigureAwait(false));
-            if (current.RootElement.GetProperty("revision").GetInt32() != revision)
-                throw new IOException("Kịch bản đã được sửa trong một Studio khác. Mở lại Studio trước khi lưu.");
-        }
         var next = checked(revision + 1);
         var temporary = scenarioPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -263,23 +284,31 @@ internal sealed class PipeServerManager : IDisposable
         finally { File.Delete(temporary); }
     }
 
-    private async Task<List<string[]>> RequestViewAsync(string[][] rows, CancellationToken token)
+    private FileStream AcquireProfileGuard() =>
+        new(scenarioPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    private async Task VerifyProfileRevisionAsync(CancellationToken token)
+    {
+        if (!File.Exists(scenarioPath) && revision == 0)
+            return;
+        if (!File.Exists(scenarioPath))
+            throw new IOException("Tệp kịch bản đã được chuyển hoặc xóa. Mở lại Studio trước khi chạy.");
+        using var current = JsonDocument.Parse(await File.ReadAllBytesAsync(scenarioPath, token).ConfigureAwait(false));
+        if (current.RootElement.GetProperty("revision").GetInt32() != revision)
+            throw new IOException("Kịch bản đã được sửa trong một Studio khác. Mở lại Studio để nạp phiên bản mới.");
+    }
+
+    private async Task<ScenarioAdapter.AuthoringView> RequestViewAsync(string[][] rows, CancellationToken token)
     {
         var command = rows[0];
         if (command[0] is "state" or "view")
-            return ReadRows(await SendAsync("GET_AUTHORING_VIEW", new { page = command[0] == "state" ? "state" : command[1] }, token));
+            return ScenarioAdapter.DecodeAuthoringView(await SendAsync("GET_AUTHORING_VIEW", new { page = command[0] == "state" ? "state" : command[1] }, token));
         var fields = rows.Skip(1).Where(row => row[0] != "target" || command[1] != "blocks")
             .ToDictionary(row => row[0], row => row[1]);
         var target = command[1] == "blocks" && rows.Length > 1 ? rows[1][1] : "";
-        return ReadRows(await SendAsync("EDIT_AUTHORING_ITEM", new { page = command[1], action = command[2],
+        return ScenarioAdapter.DecodeAuthoringView(await SendAsync("EDIT_AUTHORING_ITEM", new { page = command[1], action = command[2],
             index = int.Parse(command[3], System.Globalization.CultureInfo.InvariantCulture), target, fields }, token));
     }
-
-    private static List<string[]> ReadRows(JsonElement body) => body.GetProperty("sections").EnumerateObject()
-        .OrderBy(section => section.Name == "page" ? 0 : section.Name == "state" ? 1 : 2)
-        .SelectMany(section => section.Value.EnumerateArray()
-            .Select(row => new[] { section.Name }.Concat(row.EnumerateArray().Select(cell => cell.GetString()!)).ToArray()))
-        .ToList();
 
     public async Task<JsonElement> SendAsync(string type, object body, CancellationToken cancellationToken)
     {
@@ -385,9 +414,14 @@ internal sealed class PipeServerManager : IDisposable
 
     public async Task<JsonElement> ImportRecordingAsync(object body, CancellationToken token)
     {
-        var result = await SendAsync("IMPORT_RECORD_FRAME", body, token);
-        await SaveConfigAsync(token);
-        return result;
+        await authoringGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var result = await SendAsync("IMPORT_RECORD_FRAME", body, token).ConfigureAwait(false);
+            await SaveConfigAsync(token).ConfigureAwait(false);
+            return result;
+        }
+        finally { authoringGate.Release(); }
     }
 
     private async Task RunHeartbeatAsync()
