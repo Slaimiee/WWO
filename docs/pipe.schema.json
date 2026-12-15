@@ -176,6 +176,7 @@
         "body": {
           "oneOf": [
             {"$ref":"#/$defs/authoringView"},
+            {"type":"object","additionalProperties":false,"required":["type","enabled"],"properties":{"type":{"const":"MATCH_REPORTS_CONFIGURED"},"enabled":{"type":"boolean"}}},
             {"type":"object","additionalProperties":false,"required":["type","sessionId"],"properties":{"type":{"const":"RECORD_STARTED"},"sessionId":{"$ref":"#/$defs/token"}}},
             {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"IMAGE_SAMPLE_DELETED"}}},
             {"type":"object","additionalProperties":false,"required":["type","message"],"properties":{"type":{"const":"TEST_RESULT"},"message":{"type":"string"},"matched":{"type":"boolean"}}},
@@ -369,6 +370,24 @@
             "key": {"type": "string","minLength": 1,"maxLength": 200},
             "detail": {"type": "string","maxLength": 600}
           }
+        }
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false, "required": ["v","type","sessionId","id","body"],
+      "properties": {
+        "v": {"const":1}, "type": {"const":"CONFIGURE_MATCH_REPORTS"}, "sessionId": {"$ref":"#/$defs/token"},
+        "id": {"$ref":"#/$defs/token"},
+        "body": {"type":"object","additionalProperties":false,"required":["enabled"],"properties":{"enabled":{"type":"boolean"}}}
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false, "required": ["v","type","sessionId","seq","body"],
+      "properties": {
+        "v": {"const":1}, "type": {"const":"EVENT_MATCH_REPORT_READY"}, "sessionId": {"$ref":"#/$defs/token"},
+        "seq": {"$ref":"#/$defs/seq"},
+        "body": {"type":"object","additionalProperties":false,"required":["revision","runId","reportId"],
+          "properties":{"revision":{"$ref":"#/$defs/revision"},"runId":{"$ref":"#/$defs/token"},"reportId":{"$ref":"#/$defs/token"}}
         }
       }
     },

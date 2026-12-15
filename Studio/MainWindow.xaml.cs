@@ -67,6 +67,7 @@ public partial class MainWindow : Window
         }
         Loaded += async (_, _) =>
         {
+            StartReportQueue();
             try
             {
                 await ConnectProfile();
@@ -92,6 +93,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closing = true;
+            StopReportQueue();
             heartbeat.Stop();
             connection?.Dispose();
             if (settingsPath is not null)

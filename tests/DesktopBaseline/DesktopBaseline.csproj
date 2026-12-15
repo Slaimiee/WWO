@@ -10,6 +10,8 @@
     <Compile Include="../../Studio/PipeServerManager.cs" Link="Studio/PipeServerManager.cs" />
     <Compile Include="../../Studio/AuthoringView.cs" Link="Studio/AuthoringView.cs" />
     <Compile Include="../../Studio/ScenarioProfileArchive.cs" Link="Studio/ScenarioProfileArchive.cs" />
+    <Compile Include="../../Studio/DiscordReportQueue.cs" Link="Studio/DiscordReportQueue.cs" />
+    <Compile Include="../../Studio/MatchReportSettings.cs" Link="Studio/MatchReportSettings.cs" />
     <Compile Include="../../Studio/ScenarioAdapter.cs" Link="Studio/ScenarioAdapter.cs" />
     <Compile Include="../../Studio/ScenarioPrograms.cs" Link="Studio/ScenarioPrograms.cs" />
   </ItemGroup>

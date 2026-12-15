@@ -38,11 +38,13 @@ internal static partial class Program
     private sealed record TestCase(string Id, string Initial, Func<Session, Task> Check,
         bool Gate = false, bool HoldStart = false, bool Background = false, int Scale = 100,
         bool Assets = false, bool Heading = false, bool HoldContinue = false, bool GateContinue = false,
-        bool InspectorOnly = false);
+        bool InspectorOnly = false, bool MatchReport = false);
 
     private static TestCase[] Cases() =>
     [
         new("AUTHOR-01-roundtrip", "Custom", CheckAuthoring, Background: true, InspectorOnly: true),
+        new("REPORT-01-match", "Start", CheckCompleteReport, Background: true, MatchReport: true),
+        new("REPORT-02-mid-match", "Discussion", CheckPartialReport, Background: true, MatchReport: true),
         new("LP-01-play", "Play", async t => await t.Clicks("Play", "Custom", "Create", "Start")),
         new("LP-01-custom", "Custom", async t => await t.Clicks("Custom", "Create", "Start")),
         new("LP-01-create", "Create", async t => await t.Clicks("Create", "Start")),
@@ -246,6 +248,11 @@ internal static partial class Program
     {
         if (selected == "PIPE-02-watchdog")
             return await CheckWatchdog() ? 0 : 1;
+        if (selected == "REPORT-QUEUE")
+        {
+            await CheckReportQueue();
+            return 0;
+        }
         var cases = Cases().Where(c => selected is null ? !c.Assets
             : c.Id == selected || c.Id.StartsWith(selected + "-", StringComparison.Ordinal))
             .Where(c => c.Id != "ASSET-VOTE-SCREENSHOT"
@@ -427,6 +434,8 @@ internal static partial class Program
         Add("stop-gate", Fixture.StopGate);
         Add("role", Fixture.Role);
         Add("phase", Fixture.Phase);
+        if (test.MatchReport)
+            Add("own-role", Fixture.ReportRole);
         Add("discussion-target", Fixture.KeyTarget);
         for (var i = 0; i < Fixture.Slots.Length; i++)
         {
@@ -533,6 +542,7 @@ internal static partial class Program
         private readonly StreamWriter writer;
         internal bool Connected { get; set; }
         internal ConcurrentQueue<ScenarioAdapter.RuntimeEvent> Events { get; } = new();
+        internal ConcurrentQueue<string> ReadyReports { get; } = new();
 
         internal TraceLog(string directory) =>
             writer = new StreamWriter(Path.Combine(directory, "trace.jsonl")) { AutoFlush = true };
@@ -547,6 +557,8 @@ internal static partial class Program
         {
             Write("pipe", item);
             var type = item.GetProperty("type").GetString();
+            if (type == "EVENT_MATCH_REPORT_READY")
+                ReadyReports.Enqueue(item.GetProperty("body").GetProperty("reportId").GetString()!);
             if (type is "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or
                 "EVENT_RECOGNITION_DIAGNOSTIC" or "EVENT_GROUP_UPDATE" or "EVENT_SCAN_PROGRESS")
                 Events.Enqueue(ScenarioAdapter.DecodeEvent(item));
@@ -571,6 +583,7 @@ internal static partial class Program
         private int observedClicks;
         private int observedChat;
         internal TraceLog Log => log;
+        internal string Reports => Path.Combine(profile, "Reports");
         internal int WorkerPid => EngineProcess(worker!).Id;
 
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "engine")]
@@ -588,13 +601,15 @@ internal static partial class Program
             }
             else
                 launch.ArgumentList.Add(profile);
+            if (test.MatchReport)
+                launch.Environment["WOLVESVILLE_TEST_REPORTS"] = Reports;
             launch.RedirectStandardInput = true;
             launch.RedirectStandardOutput = true;
             fixture = Process.Start(launch) ?? throw new IOException("Fixture did not start.");
             fixture.OutputDataReceived += OnFixture;
             fixture.BeginOutputReadLine();
             var handle = await hwnd.Task.WaitAsync(TimeSpan.FromSeconds(8));
-            worker = await PipeServerManager.StartAsync(profile);
+            worker = await PipeServerManager.StartAsync(profile, reportDirectory: test.MatchReport ? Reports : null);
             worker.EventReceived += log.Receive;
             log.Connected = true;
             var view = await Control("refresh");
@@ -613,6 +628,8 @@ internal static partial class Program
             if (test.HoldContinue)
                 await Set("hold-continue");
             worker.GrantForeground();
+            if (test.MatchReport)
+                await Send("CONFIGURE_MATCH_REPORTS", new { enabled = true });
             if (!test.InspectorOnly)
                 await Control("start");
         }

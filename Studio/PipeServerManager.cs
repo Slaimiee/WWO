@@ -46,7 +46,7 @@ internal sealed class PipeServerManager : IDisposable
         scenarioPath = Path.Combine(directory, "Wolvesville.Studio.json");
     }
 
-    public static async Task<PipeServerManager> StartAsync(string? profileDirectory = null)
+    public static async Task<PipeServerManager> StartAsync(string? profileDirectory = null, string? reportDirectory = null)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk")))
@@ -65,6 +65,9 @@ internal sealed class PipeServerManager : IDisposable
         start.Environment["WOLVESVILLE_STUDIO_JSON"] = profileDirectory is not null ||
             File.Exists(Path.Combine(profile, "Wolvesville.Studio.json")) ? "1" : "0";
         start.Environment["WOLVESVILLE_RESOURCES"] = Path.Combine(profile, "Resources");
+        start.Environment.Remove("WOLVESVILLE_REPORTS");
+        if (reportDirectory is not null)
+            start.Environment["WOLVESVILLE_REPORTS"] = Path.GetFullPath(reportDirectory);
 
         var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -403,7 +406,8 @@ internal sealed class PipeServerManager : IDisposable
                 }
                 break;
             case "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or "EVENT_RECOGNITION_DIAGNOSTIC"
-                or "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED" or "EVENT_GROUP_UPDATE" or "EVENT_SCAN_PROGRESS":
+                or "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED" or "EVENT_GROUP_UPDATE" or "EVENT_SCAN_PROGRESS"
+                or "EVENT_MATCH_REPORT_READY":
                 EventReceived?.Invoke(message.Clone());
                 break;
         }

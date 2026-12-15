@@ -105,6 +105,7 @@ public partial class MainWindow
         problemText.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding());
         monitorProblemView.ItemTemplate = new DataTemplate { VisualTree = problemText };
         Card("Lỗi và cảnh báo").Children.Add(monitorProblemView);
+        RenderMatchReportSettings();
         DrawMonitorIndicators();
     }
 

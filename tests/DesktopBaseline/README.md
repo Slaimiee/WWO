@@ -29,3 +29,9 @@ IDE-01-preview kiểm vùng và màu pixel trả về qua pipe. Quét thử xác
 AUTHOR-01-roundtrip mở các trang và trình chỉnh sửa qua Named Pipe. Ca này nạp hồ sơ cũ studio-compat-1, lưu bước và nhánh chương trình, sau đó đối chiếu cây biểu thức cùng ảnh mẫu sau vòng xuất/nhập ZIP. Ca thử cũng xác minh các trường của phản hồi, ID khi đổi thứ tự và yêu cầu Start bị từ chối khi revision trên đĩa đã thay đổi.
 
     dotnet run --project tests/DesktopBaseline --no-build -- AUTHOR-01-roundtrip
+
+REPORT-QUEUE dùng một máy chủ HTTP tại địa chỉ loopback. Ca thử kiểm multipart, Retry-After, khởi động lại hàng đợi, chống gửi trùng, xác nhận không chắc chắn và thời hạn lưu ảnh 24 giờ. REPORT-01-match và REPORT-02-mid-match dùng cửa sổ giả lập bị che và không cấu hình Discord. Bộ thử kiểm PNG ghi lại màn hình trước Continue, vai thay đổi trong trận và mốc thời gian thiếu khi vào giữa trận.
+
+    dotnet run --project tests/DesktopBaseline --no-build -- REPORT-QUEUE
+    dotnet run --project tests/DesktopBaseline --no-build -- REPORT-01-match
+    dotnet run --project tests/DesktopBaseline --no-build -- REPORT-02-mid-match

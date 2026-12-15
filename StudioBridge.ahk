@@ -156,9 +156,15 @@ class StudioBridgeTransport {
     }
 
     HandleMessage(kind, body) {
-        if this.recorder.active && kind != "CMD_STOP_RECORD"
+        if this.recorder.active && kind != "CMD_STOP_RECORD" && kind != "CONFIGURE_MATCH_REPORTS"
             throw Error("Dừng ghi bằng F10 trước khi thao tác trong Studio.")
         switch kind {
+            case "CONFIGURE_MATCH_REPORTS":
+                enabled := body.Get("enabled", 0)
+                if enabled != WolvesvilleJson.True && enabled != WolvesvilleJson.False
+                    throw Error("Thiết lập báo cáo trận cần giá trị enabled kiểu boolean.")
+                this.macro.reports.Configure(enabled = WolvesvilleJson.True)
+                return {type: "MATCH_REPORTS_CONFIGURED", enabled: enabled}
             case "CMD_START_RECORD": return this.recorder.Start(body.Get("captureText", WolvesvilleJson.False) == WolvesvilleJson.True)
             case "CMD_STOP_RECORD":
                 this.recorder.Stop()

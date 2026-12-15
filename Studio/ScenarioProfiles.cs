@@ -11,7 +11,15 @@ public partial class MainWindow
 
     private async Task ConnectProfile(string? directory = null)
     {
-        var worker = await PipeServerManager.StartAsync(directory);
+        var worker = await PipeServerManager.StartAsync(directory, MatchReportDirectory);
+        if (reportSettings.Enabled)
+        {
+            try { await ConfigureReports(worker, true); }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException)
+            {
+                AppendMonitorProblem("Worker chưa bật được tính năng chụp báo cáo Discord.");
+            }
+        }
         if (closing)
         {
             worker.Dispose();
@@ -28,7 +36,9 @@ public partial class MainWindow
         {
             if (connection != worker)
                 return;
-            if (message.GetProperty("type").GetString() is "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED")
+            if (message.GetProperty("type").GetString() == "EVENT_MATCH_REPORT_READY")
+                WakeReportQueue();
+            else if (message.GetProperty("type").GetString() is "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED")
                 await HandleRecordingEvent(message);
             else
                 ApplyWorkspaceEvent(ScenarioAdapter.DecodeEvent(message));
@@ -64,7 +74,7 @@ public partial class MainWindow
 
     private bool CanChangeProfile()
     {
-        if (!busy && !running && !recording && !reviewingRecording && !restoringCapture)
+        if (!busy && !savingReportSettings && !running && !recording && !reviewingRecording && !restoringCapture)
             return true;
         ShowNotice("Dừng phiên đang chạy hoặc đóng công cụ chụp trước khi thao tác với hồ sơ.", error: true);
         return false;

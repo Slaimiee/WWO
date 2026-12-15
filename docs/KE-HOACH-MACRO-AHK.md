@@ -126,6 +126,14 @@ AHK phát sự kiện kết quả theo ID trận. WPF nhận hoặc lưu ảnh v
 - Mất mạng không giữ nút Continue. Sau khi mở lại Studio, hàng đợi thử lại và dọn ảnh theo chính sách 24 giờ. Kiểm tra bằng máy chủ HTTP giả lập trước khi thử với webhook thật.
 - Hồ sơ mẫu bao phủ vào giữa trận, đổi vai, dữ liệu thiếu và chụp khi cửa sổ bị che. Ảnh thử phải đúng cửa sổ đã khóa và log không chứa URL đầy đủ.
 
+Trong **Chạy & Giám sát → Báo cáo sau trận qua Discord**, nhập URL webhook, bật chế độ gửi rồi lưu. Tùy chọn mặc định tắt. URL đã lưu nằm trong Windows Credential Manager. URL đang dùng cũng áp dụng cho các báo cáo còn chờ. Báo cáo được gửi từ Studio trong khi worker tiếp tục điều khiển game. Khi kênh hoặc mạng lỗi, hàng đợi cục bộ sẽ thử lại và dọn ảnh sau 24 giờ.
+
+Worker dùng vùng OCR `own-role` hoặc `self-role` nếu hồ sơ có vùng này. Khi OCR không đọc được, worker dùng biểu tượng ở ô của mình hoặc tín hiệu vai có sẵn cho Sói, Mục sư và Xạ thủ. Trường vai hoặc mốc thời gian nào thiếu dữ liệu sẽ hiện **Không xác định**, kể cả khi mở macro giữa trận.
+
+Bản WPF build đạt. `REPORT-01-match` và `REPORT-02-mid-match` xác nhận worker chụp đúng cửa sổ giả lập ngay cả khi bị che. Ảnh toàn client vẫn chứa nút Continue trước cú bấm. Hai ca cũng kiểm mốc vào phòng và vào trận, đổi vai Priest → Gunner, dữ liệu thiếu khi bắt đầu giữa trận và một báo cáo cho mỗi kết quả. `REPORT-QUEUE` đạt trên máy chủ HTTP loopback, gồm kiểm URL, gửi multipart, giới hạn HTTP 429, tiếp tục sau khi mở lại, giữ ảnh khi chưa xác nhận và dọn ảnh sau 24 giờ. Chưa gửi thử tới Discord thật.
+
+Chạy lại các ca dùng hồ sơ và Resources hiện tại sau Bước 6. Cả hai ca nhận diện kết quả, luật Sói và chat, thẻ vai, couple, Voting bằng mẫu và Voting bằng ảnh người dùng gửi đều đạt trên cửa sổ giả lập.
+
 ## Điều kiện duyệt
 
 Bước 1 đã được duyệt. Bước 2–3 dùng số đo của Bước 1 để xác định phạm vi sửa. Bước 4 và Bước 6 thực hiện sau khi tín hiệu và mốc trạng thái đã ổn định. Bước 5 triển khai theo từng màn hình, sau khi có hồi quy nhập/xuất và giám sát. Mọi bước ưu tiên thay đổi nhỏ và kiểm lại các hành vi đã chạy tốt.

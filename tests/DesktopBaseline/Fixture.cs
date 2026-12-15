@@ -8,6 +8,8 @@ internal sealed class Fixture : Form
     internal static readonly Size ReferenceSize = new(720, 500);
     internal static readonly Rectangle Primary = new(240, 110, 240, 55);
     internal static readonly Rectangle Gate = new(18, 16, 100, 36);
+    internal static readonly Rectangle ReportRole = new(530, 70, 155, 46);
+    internal static readonly Point ReportMarker = new(28, 455);
     internal static readonly Rectangle StopGate = new(550, 16, 100, 36);
     internal static readonly Rectangle Role = new(18, 66, 110, 38);
     internal static readonly Rectangle Phase = new(200, 18, 320, 64);
@@ -27,6 +29,8 @@ internal sealed class Fixture : Form
     private bool holdContinue;
     private bool stopGate;
     private int seconds = 27;
+    private string reportRole = "Priest";
+    private readonly string? reportRoot = Environment.GetEnvironmentVariable("WOLVESVILLE_TEST_REPORTS");
     private readonly AssetScene? assetScene;
     private string chat = "";
     private Form? cover;
@@ -101,6 +105,8 @@ internal sealed class Fixture : Form
                     stopGate = command == "stop-gate=1";
                 else if (command.StartsWith("seconds=", StringComparison.Ordinal))
                     seconds = int.Parse(command.AsSpan(8));
+                else if (command.StartsWith("role=", StringComparison.Ordinal))
+                    reportRole = command[5..];
                 else if (command == "hold-continue")
                     holdContinue = true;
                 else
@@ -193,6 +199,12 @@ internal sealed class Fixture : Form
             DrawBadge(g, Gate, "READY", Colors[7]);
         if (stopGate)
             DrawBadge(g, StopGate, "READY", Colors[7]);
+        if (reportRoot is not null)
+        {
+            g.FillRectangle(Brushes.DeepSkyBlue, ReportMarker.X, ReportMarker.Y, 12, 12);
+            if (screen is "Discussion" or "Voting")
+                DrawLabel(g, ReportRole, reportRole, 28);
+        }
         if (screen is "Discussion" or "Voting" or "Missing timer")
         {
             DrawBadge(g, Role, "WOLF", Colors[8]);

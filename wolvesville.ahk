@@ -12,6 +12,7 @@
 #Include %A_LineFile%\..\wolvesville-json.ahk
 #Include %A_LineFile%\..\StudioBridge.ahk
 #Include %A_LineFile%\..\Recorder.ahk
+#Include %A_LineFile%\..\MatchReports.ahk
 #Include *i %A_LineFile%\..\Lib\FindText.ahk
 #Include %A_LineFile%\..\wolvesville-studio-bridge.ahk
 
@@ -334,6 +335,7 @@ class WolvesvilleMacro {
             OnMessage(message, this.selectionMouseHandler)
         this.rules := WolvesvilleRules(this)
         this.rules.actions.AddLegacySetupGroup()
+        this.reports := WolvesvilleMatchReports(this, this.manager.studio ? EnvGet("WOLVESVILLE_REPORTS") : "")
 
         gui := manager.gui
         WolvesvilleLine(gui, 30, 453, 779)
@@ -445,6 +447,7 @@ class WolvesvilleMacro {
             this.setup.Close()
             this.rules.Close()
             this.rules.Prepare()
+            this.reports.Reset()
             this.step := this.setup.entry
             this.verifying := false
             this.match := 0
@@ -705,6 +708,8 @@ class WolvesvilleMacro {
         x := found.x
         y := found.y
         fixedStart := index = this.setup.start && step.HasOwnProp("clickRegion")
+        if !verifyRoom && index = this.setup.start
+            this.reports.Lobby()
         if !priorityExit && (!this.match || this.match.index != index
             || (!fixedStart && (Abs(x - this.match.x) > 3 || Abs(y - this.match.y) > 3))) {
             this.match := {index: index, x: x, y: y, since: A_TickCount}
@@ -716,6 +721,7 @@ class WolvesvilleMacro {
             return
         }
         if verifyRoom {
+            this.reports.Lobby()
             this.setup.ScanStep(index, "done", "Đã nhận diện giao diện phòng")
             this.step := this.setup.start
             this.verifying := false
@@ -730,7 +736,13 @@ class WolvesvilleMacro {
             this.message.Text := "Đã thấy Start Game. Đang chờ 1,5 giây trước khi bấm."
             return
         }
-        if !step.wait && !this.setup.ClickMatch(step, hwnd, client, found) {
+        reportCaptured := this.reports.BeforeContinue(step, hwnd, client)
+        try clicked := step.wait || this.setup.ClickMatch(step, hwnd, client, found)
+        finally {
+            if reportCaptured
+                this.reports.Schedule()
+        }
+        if !clicked {
             this.setup.ScanStep(index, "error", "Đã nhận diện · chưa bấm được")
             this.message.Text := "Đã nhận diện " step.label " nhưng chưa bấm được. Kiểm tra vùng bấm và cửa sổ đã khóa."
             return
@@ -793,6 +805,10 @@ class WolvesvilleMacro {
 
     ApplyFlowRecovery(index) {
         this.step := index
+        if index = this.setup.start
+            this.reports.Lobby()
+        else
+            this.reports.Reset()
         this.verifying := false
         this.startPending := 0
         this.matchReady := 0
@@ -842,6 +858,10 @@ class WolvesvilleMacro {
     }
 
     RunMatchActions(hwnd, client, cache, checkedAt) {
+        if this.rules.actions.clock.phase {
+            this.reports.Match(false)
+            this.reports.ObserveRole(hwnd, client, cache)
+        }
         this.matchInputCheckAt := checkedAt
         try this.rules.RunFrame(hwnd, client, cache)
         finally this.matchInputCheckAt := 0
@@ -929,6 +949,7 @@ class WolvesvilleMacro {
 
     EnterConfirmedMatch() {
         ; Retain role cards actually seen during the intro, without running match rules on the loading screen.
+        this.reports.Match(!!this.startPending)
         tx := this.rules.actions.tx
         intro := Map()
         if this.startPending {
@@ -1229,6 +1250,7 @@ class WolvesvilleMacro {
             this.homeMatch := 0
             SetTimer(this.startCheck, 0)
             this.rules.ResetRound()
+            this.reports.Reset()
             this.liveStatus.Text := ""
             this.message.Text := "Đã nhận ra màn hình chính. Đang tạo lại phòng."
         }

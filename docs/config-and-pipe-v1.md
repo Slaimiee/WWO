@@ -198,11 +198,15 @@ WPF tạo `NamedPipeServerStream` duplex byte mode trước, AutoHotkey làm cli
 | `EVENT_SCAN_PROGRESS` | AHK → WPF | `revision`, `runId`, `stage`, `focus`, `finished`, `lastStep`, `items`. `focus` là khóa mục đang quét hoặc chuỗi rỗng. Mỗi mục chứa `kind`, `name`, `state`, `detail`, `group`. Studio giữ kết quả lượt đã hoàn tất khi hiển thị lượt đang quét. |
 | `EVENT_BLOCK_ACTIVE` | AHK → WPF | `revision`, `runId`, `programId`, `stackId`, `blockId`, `state` entered/left. Giữ tập highlight theo stack để hỗ trợ nhiều cụm đồng thời. |
 | `EVENT_RUN_STATE` | AHK → WPF | Trạng thái và lý do theo runId. Khi paused, làm mờ highlight. Khi idle hoặc mất phiên, xóa highlight và tín hiệu của runId đó. |
+| `CONFIGURE_MATCH_REPORTS` | WPF → AHK | `enabled` kiểu boolean. Trả ACK `MATCH_REPORTS_CONFIGURED` cùng giá trị. |
+| `EVENT_MATCH_REPORT_READY` | AHK → WPF | `revision`, `runId`, `reportId`. Báo ảnh và manifest của trận đã được ghi xong trong hàng đợi. |
 | `ACK` / `ERROR` | AHK → WPF | Phản hồi gắn với request ID. ERROR có `code`, `message`, `path` JSON Pointer tùy chọn. `replyTo:null` dành cho lỗi phiên khi chưa đọc được ID. |
 
 Sau 5 giây kể từ lần nhận ping/pong hợp lệ cuối cùng, hoặc khi pipe đóng hay PID Studio thoát, AHK hủy phiên, dọn timer/input/capture rồi thoát. WPF cũng ngừng gửi lệnh khi hết hạn hoặc mất pipe. Bước 2 nên gắn engine vào Windows Job Object với kill-on-close để có lớp bảo vệ khi script kẹt trong lời gọi blocking. Watchdog phía engine vẫn cần hoạt động kể cả khi Studio không còn phản hồi. Bước 2 và 3 cần thiết kế thực thi để đọc pipe và timeout vẫn tiến triển khi OCR chạy.
 
 Mở lại kết nối tạo engine và sessionId mới. Studio gửi lại cấu hình rồi chờ người dùng khóa HWND và bấm Bắt đầu. Nếu không thể gửi kịp các sự kiện đã xếp hàng, đóng phiên và làm sạch trạng thái UI để tránh hiển thị một phần chuỗi sự kiện.
+
+Worker chỉ được truyền thư mục hàng đợi qua biến môi trường `WOLVESVILLE_REPORTS`. Worker giữ bitmap chụp trước khi bấm Continue rồi ghi `<reportId>/image.png` trước khi công bố `<reportId>/report.json`. Manifest có ID, mốc UTC epoch mili giây `capturedAtUnixMs` và các giá trị có thể là null gồm `lobbyMs`, `matchMs`, `initialRole`, `finalRole`. Studio đọc cả các báo cáo đã lưu từ phiên trước. URL webhook nằm trong Windows Credential Manager và do Studio dùng trực tiếp khi gửi.
 
 ## Kiểm tra ngoài JSON Schema và chuyển đổi
 
