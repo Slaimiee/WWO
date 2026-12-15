@@ -68,6 +68,8 @@ public partial class MainWindow
         new("expr:v", "giá trị biến", "BIẾN / BIỂU THỨC", Variables),
         new("action", "Click / Swipe", "HÀNH ĐỘNG", Advanced),
         new("typeText", "Nhập dữ liệu", "HÀNH ĐỘNG", Advanced, "@t0:"),
+        new("key", "Bấm phím", "HÀNH ĐỘNG", Advanced, "M"),
+        new("wolfChat", "Gửi số ô Sói", "HÀNH ĐỘNG", Advanced, "chat-input", "couple.png", "ingame-role.png"),
         new("expr:p", "tọa độ X, Y", "HÀNH ĐỘNG", Advanced, "@p0:n1:0n1:0"),
         new("log", "hiện trạng thái", "HÀNH ĐỘNG", Advanced, "Giá trị: $dem"),
         new("stop", "kết thúc chuỗi", "HÀNH ĐỘNG", Advanced),
@@ -686,6 +688,16 @@ public partial class MainWindow
                 case "ifCompare":
                     Input(0, "Vế trái"); Input(1, "Toán tử", ["=", "!=", ">", ">=", "<", "<="]); Input(2, "Vế phải"); break;
                 case "log": Input(0, "Nội dung", width: 250); break;
+                case "key":
+                    Input(0, "Phím A–Z hoặc 0–9");
+                    Input(1, "Vùng nhập chữ (tùy chọn)");
+                    Input(2, "Sau khi nhập", ["", "enter"], labels: ["Chỉ nhập", "Nhấn Enter"]);
+                    break;
+                case "wolfChat":
+                    Input(0, "Vùng ô nhập chat");
+                    Input(1, "Ảnh cặp đôi");
+                    Input(2, "Ảnh vai Sói");
+                    break;
                 case "typeText":
                     values.Children.Add(ExpressionField("Nội dung cần nhập", Expression.Decode(node.Values[0], 't'),
                         replacement => node.Values[0] = replacement.Encode(), 't'));

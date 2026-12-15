@@ -197,5 +197,6 @@ public partial class MainWindow
     }
 
     private static bool IsAssetEntry(string path) => Regex.IsMatch(path,
-        "\\AResources/(?:[^/\\\\:*?\"<>|\\x00-\\x1f]+\\.png|Variants/[a-z0-9_-]+/[1-9][0-9]{0,8}\\.png)\\z", RegexOptions.IgnoreCase);
+        "\\AResources/(?:[^/\\\\:*?\"<>|\\x00-\\x1f]+\\.png|Variants/[a-z0-9_-]+/[1-9][0-9]{0,8}\\.png|VoteDigits/(?:[0-9]|1[0-6])(?:-[0-9]+)?\\.png)\\z",
+        RegexOptions.IgnoreCase);
 }

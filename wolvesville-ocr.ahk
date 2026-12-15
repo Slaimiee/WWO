@@ -6,18 +6,24 @@
         if result < 0 && result != -2147417850 ; RPC_E_CHANGED_MODE
             throw Error("Không khởi tạo được Windows OCR.")
         this.initialized := result >= 0
+        this.engine := this.CreateEngine()
+        this.batchEngines := []
+        this.imaging := this.Factory("Windows.Graphics.Imaging.SoftwareBitmap", "{DF0385DB-672F-4A9D-806E-C2442F343E86}")
+        this.buffers := this.Factory("Windows.Storage.Streams.Buffer", "{71AF914D-C10F-484B-BC50-14BC623B3A27}")
+    }
+
+    CreateEngine() {
         ocr := this.Factory("Windows.Media.Ocr.OcrEngine", "{5BFFA85A-3384-3540-9940-699120D428A8}")
         pointer := 0
         ComCall(10, ocr, "Ptr*", &pointer) ; TryCreateFromUserProfileLanguages
         if !pointer
             throw Error("Windows chưa có ngôn ngữ nhận dạng OCR.")
-        this.engine := ComValue(13, pointer) ; VT_UNKNOWN preserves the WinRT interface.
-        this.imaging := this.Factory("Windows.Graphics.Imaging.SoftwareBitmap", "{DF0385DB-672F-4A9D-806E-C2442F343E86}")
-        this.buffers := this.Factory("Windows.Storage.Streams.Buffer", "{71AF914D-C10F-484B-BC50-14BC623B3A27}")
+        return ComValue(13, pointer) ; VT_UNKNOWN preserves the WinRT interface.
     }
 
     __Delete() {
         this.engine := this.imaging := this.buffers := 0
+        this.batchEngines := []
         if this.initialized
             DllCall("combase\RoUninitialize")
     }
@@ -38,12 +44,12 @@
         }
     }
 
-    Read(image, checkpoint := 0, phase := false) {
+    Read(image, checkpoint := 0, phase := false, started := 0) {
         if image.h > 90 || image.w > 1000
-            return this.ReadLines(image, checkpoint)
-        if image.UniformArea(0, 0, image.w, image.h) >= 0
+            return started ? this.FinishLines(started, checkpoint) : this.ReadLines(image, checkpoint)
+        if !started && image.UniformArea(0, 0, image.w, image.h) >= 0
             return []
-        lines := this.ReadLines(image, checkpoint)
+        lines := started ? this.FinishLines(started, checkpoint) : this.ReadLines(image, checkpoint)
         if lines.Length
             return lines
         if checkpoint
@@ -76,6 +82,138 @@
         if lines.Length = 1 && RegExMatch(lines[1], "^\s*(\d{1,2})(?:\s*\1){2}\s*$", &digits) && Integer(digits[1]) <= 16
             return Integer(digits[1])
         return -1
+    }
+
+    ReadHandVote(image, sx, sy, checkpoint, samples := 0) {
+        pixels := image.Pixels()
+        colors := Map()
+        ; The sleeve anchors the vote counter independently of the player artwork.
+        Loop image.h {
+            checkpoint.Call()
+            y := A_Index - 1
+            offset := 4 * y * image.w
+            Loop image.w {
+                color := NumGet(pixels, offset, "UInt")
+                if Abs((color & 255) - 186) <= 6 && ScreenBitmap.ColorsMatch(color, 0x999FBA, 6)
+                    colors[offset // 4] := true
+                offset += 4
+            }
+        }
+        while colors.Count {
+            checkpoint.Call()
+            cell := -1
+            for key in colors {
+                cell := key
+                break
+            }
+            stack := [cell]
+            colors.Delete(cell)
+            count := 0
+            left := image.w, top := image.h, right := bottom := -1
+            while stack.Length {
+                cell := stack.Pop()
+                x := Mod(cell, image.w), y := cell // image.w
+                count += 1
+                left := Min(left, x), right := Max(right, x)
+                top := Min(top, y), bottom := Max(bottom, y)
+                for next in [x ? cell - 1 : -1, x + 1 < image.w ? cell + 1 : -1, cell - image.w, cell + image.w]
+                    if colors.Has(next) {
+                        colors.Delete(next)
+                        stack.Push(next)
+                    }
+            }
+            w := right - left + 1, h := bottom - top + 1
+            if w < 12 * sx || h < 12 * sy || w > 48 * sx || h > 48 * sy || count < w * h * 0.35
+                continue
+            cx := (left + right) / 2, cy := (top + bottom) / 2
+            if !this.HandColor(image, cx - w * 0.58, cy, 0xFFFFFF, 18)
+                || !this.HandColor(image, cx + w * 0.77, cy + h * 0.4, 0xF7CFAA, 30)
+                continue
+            value := this.ReadHandDigits(image, cx, cy, w, h, checkpoint, samples)
+            if value != -1
+                return value
+        }
+        return -1
+    }
+
+    HandColor(image, x, y, color, tolerance) {
+        x := Round(x), y := Round(y)
+        return x >= 0 && y >= 0 && x < image.w && y < image.h
+            && ScreenBitmap.ColorsMatch(image.ColorAt(x, y), color, tolerance)
+    }
+
+    ReadHandDigits(image, cx, cy, w, h, checkpoint, samples) {
+        size := 80
+        glyph := Buffer(size * size, 0)
+        ink := 0
+        left := top := size, right := bottom := -1
+        ; Sample the tilted palm in upright coordinates and keep the dark digit.
+        Loop size {
+            y := A_Index - 1
+            v := (y - size / 2) / 51
+            Loop size {
+                x := A_Index - 1
+                u := (x - size / 2) / 51
+                px := cx + w * (0.91 + u - v)
+                py := cy + h * (0.86 + u + v)
+                if Abs(u) > 0.45 || Abs(v) > 0.44 || !this.HandColor(image, px, py, 0x171310, 47)
+                    continue
+                ; Dark pixels outside the palm are commonly trees or avatar details.
+                if !this.HandColor(image, px - w * 0.16, py - h * 0.16, 0xF7CFAA, 39)
+                    && !this.HandColor(image, px + w * 0.16, py + h * 0.16, 0xF7CFAA, 39)
+                    && !this.HandColor(image, px + w * 0.16, py - h * 0.16, 0xF7CFAA, 39)
+                    continue
+                ink += 1
+                left := Min(left, x), right := Max(right, x)
+                top := Min(top, y), bottom := Max(bottom, y)
+                NumPut("UChar", 1, glyph, y * size + x)
+            }
+        }
+        if ink < 22
+            return -2
+        if samples {
+            best := 384, second := 384, match := -1
+            for number, variants in samples {
+                differences := 384
+                for reference in variants {
+                    distance := 0
+                    Loop 24 {
+                        y := Round(top + (A_Index - 1) * (bottom - top) / 23)
+                        ry := A_Index - 1
+                        Loop 16 {
+                            x := Round(left + (A_Index - 1) * (right - left) / 15)
+                            distance += NumGet(glyph, y * size + x, "UChar") != (reference.ColorAt(A_Index - 1, ry) = 0)
+                        }
+                    }
+                    differences := Min(differences, distance)
+                }
+                if differences < best {
+                    second := best, best := differences, match := number
+                } else
+                    second := Min(second, differences)
+            }
+            if best <= 40 && second - best >= 14
+                return match
+        }
+        stride := right - left + 8
+        width := 3 * stride + 32
+        pixels := Buffer(width * size * 4, 255)
+        Loop bottom - top + 1 {
+            y := top + A_Index - 1
+            Loop right - left + 1 {
+                x := left + A_Index - 1
+                if !NumGet(glyph, y * size + x, "UChar")
+                    continue
+                offset := (y - top + 20) * width + x - left + 20
+                Loop 3
+                    NumPut("UInt", 0xFF000000, pixels, 4 * (offset + (A_Index - 1) * stride))
+            }
+        }
+        lines := this.FinishLines(this.StartLines({w: width, h: size}, 0, pixels), checkpoint)
+        if lines.Length = 1 && RegExMatch(lines[1], "^\s*(\d{1,2})(?:\s*\1){2}\s*$", &votes)
+            && Integer(votes[1]) <= 16
+            return Integer(votes[1])
+        return -2
     }
 
     ReadRepeated(image, bounds, checkpoint) {
@@ -112,22 +250,35 @@
         return {x: left, y: top, w: right - left + 1, h: bottom - top + 1}
     }
 
-    ReadLines(image, checkpoint) {
+    ReadLines(image, checkpoint) => this.FinishLines(this.StartLines(image), checkpoint)
+
+    StartLines(image, lane := 0, pixelsOverride := 0) {
+        if lane && lane > this.batchEngines.Length
+            this.batchEngines.Push(this.CreateEngine())
+        engine := lane ? this.batchEngines[lane] : this.engine
         byteCount := image.w * image.h * 4
         pointer := pixels := 0
         ComCall(6, this.buffers, "UInt", byteCount, "Ptr*", &pointer)
         buffer := ComValue(13, pointer)
         bytes := ComObjQuery(buffer, "{905A0FEF-BC53-11DF-8C49-001E4FC686DA}")
         ComCall(3, bytes, "Ptr*", &pixels)
-        this.CopyPixels(image, pixels)
+        if pixelsOverride
+            DllCall("msvcrt\memcpy", "Ptr", pixels, "Ptr", pixelsOverride, "UPtr", byteCount, "CDecl Ptr")
+        else
+            this.CopyPixels(image, pixels)
         ComCall(8, buffer, "UInt", byteCount) ; IBuffer.Length
         ComCall(10, this.imaging, "Ptr", buffer, "Int", 87, ; BGRA8
             "Int", image.w, "Int", image.h, "Int", 2, "Ptr*", &pointer) ; Ignore alpha
         bitmap := ComValue(13, pointer)
-        ComCall(6, this.engine, "Ptr", ComObjValue(bitmap), "Ptr*", &pointer)
+        ComCall(6, engine, "Ptr", ComObjValue(bitmap), "Ptr*", &pointer)
         operation := ComValue(13, pointer)
         info := ComObjQuery(operation, "{00000036-0000-0000-C000-000000000046}")
-        timeout := A_TickCount + 350
+        return {operation: operation, info: info, bitmap: bitmap, timeout: A_TickCount + 350}
+    }
+
+    FinishLines(job, checkpoint) {
+        operation := job.operation
+        info := job.info
         loop {
             status := 0
             ComCall(7, info, "Int*", &status)
@@ -135,14 +286,20 @@
                 break
             if status != 0
                 throw Error("Windows OCR không đọc được vùng này.")
-            if A_TickCount >= timeout {
+            if A_TickCount >= job.timeout {
                 ComCall(9, info)
                 throw Error("Windows OCR đọc quá chậm. Hãy vẽ vùng chữ nhỏ hơn.")
             }
-            if checkpoint
-                checkpoint.Call()
+            if checkpoint {
+                try checkpoint.Call()
+                catch as err {
+                    try ComCall(9, info)
+                    throw err
+                }
+            }
             Sleep(5)
         }
+        pointer := 0
         ComCall(8, operation, "Ptr*", &pointer) ; GetResults
         result := ComValue(13, pointer)
         ComCall(6, result, "Ptr*", &pointer) ; IOcrResult.Lines

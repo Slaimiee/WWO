@@ -384,7 +384,14 @@
 
     Find(index, hwnd, area, client, cache, samples := unset) {
         this.ScanStep(index, "scanning")
-        found := this.MatchStep(index, hwnd, area, client, cache, samples?)
+        try found := this.MatchStep(index, hwnd, area, client, cache, samples?)
+        catch as err {
+            if !this.macro.scanning
+                throw err
+            this.macro.ScanCheckpoint()
+            this.ScanStep(index, "error", err.Message)
+            return 0
+        }
         this.ScanStep(index, found ? "matched" : "miss")
         return found
     }
@@ -396,8 +403,23 @@
             if !area
                 return 0
         }
-        if step.source = 1
-            return this.macro.Find(hwnd, area, IsSet(samples) ? samples : this.templates[index], cache)
+        if step.source = 1 {
+            ; A recorded result button can be a few pixels larger than its saved scan box.
+            if step.stage = 3 && step.region {
+                marginX := Ceil(10 * area.sx), marginY := Ceil(10 * area.sy)
+                bounds := this.macro.background ? client : this.macro.VisibleClient(hwnd)
+                if !bounds
+                    return 0
+                left := Max(bounds.x, area.x - marginX), top := Max(bounds.y, area.y - marginY)
+                right := Min(bounds.x + bounds.w, area.x + area.w + marginX)
+                bottom := Min(bounds.y + bounds.h, area.y + area.h + marginY)
+                area := {x: left, y: top, w: right - left, h: bottom - top, sx: area.sx, sy: area.sy}
+                ; Result buttons scale with the client. Keep the priority scan bounded.
+                area.calibrated := true
+            }
+            return area.w > 0 && area.h > 0
+                ? this.macro.Find(hwnd, area, IsSet(samples) ? samples : this.templates[index], cache) : 0
+        }
         if step.source = 3 {
             match := this.macro.rules.actions.tx.Matches({source:3, region:step.region, value:step.pattern}, hwnd, client, cache)
             return match ? {x:client.x + match.x, y:client.y + match.y, w:1, h:1} : 0
@@ -412,12 +434,14 @@
 
     ScanStep(index, state, detail := "") {
         step := this.steps[index]
-        if !detail {
-            source := ["Ảnh", "OCR", "Điểm ảnh"][step.source]
-            detail := source " · " (step.region || step.source != 1 ? step.region : "toàn cửa sổ")
-                . " · " (step.source = 1 ? step.file : step.pattern)
-        }
-        this.macro.ScanProgress(step.stage = 6 ? "groupStep" : "flow", index, step.label, state, detail, step.group)
+        this.macro.ScanProgress(step.stage = 6 ? "groupStep" : "flow", index, step.label, state,
+            detail ? detail : this.StepRecognition(step), step.group)
+    }
+
+    StepRecognition(step) {
+        source := ["Ảnh", "OCR", "Điểm ảnh"][step.source]
+        region := step.region ? step.region : "toàn cửa sổ"
+        return source " · " region " · " (step.source = 1 ? step.file : step.pattern)
     }
 
     IsReady(step) {
@@ -437,15 +461,17 @@
         return false
     }
 
-    FindReadyStep(current, verify, hwnd, area, client, cache, checkCurrent := true) {
+    FindReadyStep(current, verify, hwnd, area, client, cache) {
         candidates := this.Candidates(current, verify)
-        for gated in [true, false] {
-            for index in candidates {
-                step := this.steps[index]
-                if (!checkCurrent && index = current) || !!this.ReceiveName(step) != gated || !this.CanScanStep(index)
-                    continue
-                if found := this.Find(index, hwnd, area, client, cache)
-                    return {index: index, area: found}
+        for postRound in [true, false] {
+            for gated in [true, false] {
+                for index in candidates {
+                    step := this.steps[index]
+                    if (step.stage = 3) != postRound || !!this.ReceiveName(step) != gated || !this.CanScanStep(index)
+                        continue
+                    if found := this.Find(index, hwnd, area, client, cache)
+                        return {index: index, area: found}
+                }
             }
         }
         return 0
@@ -455,9 +481,14 @@
         if verify
             return current = this.start ? [current] : [current, this.start]
         result := []
-        for index in (this.steps[current].stage = 3 ? this.afterMatch : this.beforeMatch)
+        ; A visible result screen takes precedence over menu labels when attaching mid-flow.
+        for index in this.afterMatch
             if !this.completedSteps.Has(index)
                 result.Push(index)
+        if this.steps[current].stage != 3
+            for index in this.beforeMatch
+                if !this.completedSteps.Has(index)
+                    result.Push(index)
         return result
     }
 
@@ -474,12 +505,16 @@
         scope := Map()
         scope.CaseSense := "Off"
         candidates := this.Candidates(current, verify)
-        if verify || this.IsReturning(current) {
-            if !this.home && this.entry != this.start
-                candidates.Push(this.entry)
-            if !verify
-                candidates.Push(this.start)
+        recoveryRegions := Map()
+        recoveryRegions.CaseSense := "Off"
+        for index in this.RecoveryCandidates(current, verify) {
+            candidates.Push(index)
+            if this.steps[index].region
+                recoveryRegions[this.steps[index].region] := true
         }
+        for item in actions.tx.items
+            if recoveryRegions.Has(item.region)
+                scope[item.name] := true
         for index in candidates {
             step := this.steps[index]
             if !actions.CanActivate(step.group)
@@ -502,12 +537,94 @@
         return scope
     }
 
+    RecoveryCandidates(current, verify) {
+        if verify || this.steps[current].stage = 3
+            return this.beforeMatch
+        result := []
+        for index in this.beforeMatch
+            if index < current && this.completedSteps.Has(index)
+                result.Push(index)
+        return result
+    }
+
+    FindRecoveryStep(current, verify, hwnd, area, client, cache) {
+        candidates := this.RecoveryCandidates(current, verify)
+        ; Start OCR for several independent regions before waiting for their results.
+        lane := 1
+        for index in candidates {
+            step := this.steps[index]
+            if step.source = 2 && this.IsReady(step) {
+                try {
+                    if this.macro.rules.PrimeText(step.region, hwnd, client, cache, lane)
+                        lane += 1
+                }
+                if lane > 4
+                    break
+            }
+        }
+        ; A lobby start button is a stronger match than an earlier menu label.
+        Loop candidates.Length {
+            index := candidates[candidates.Length - A_Index + 1]
+            if this.CanScanStep(index) && (found := this.Find(index, hwnd, area, client, cache))
+                return {index: index, area: found}
+        }
+        return 0
+    }
+
     IsReturning(current) {
         if this.steps[current].stage = 3
             for index in this.afterMatch
                 if this.completedSteps.Has(index)
                     return true
         return false
+    }
+
+    MatchSignals() {
+        actions := this.macro.rules.actions
+        scope := Map()
+        scope.CaseSense := "Off"
+        roomRegions := Map()
+        roomRegions.CaseSense := "Off"
+        required := Map()
+        required.CaseSense := "Off"
+        for steps in [this.beforeMatch, this.afterMatch]
+            for index in steps
+                if this.steps[index].region
+                    roomRegions[this.steps[index].region] := true
+        for group in actions.groups
+            if actions.CanActivate(group.name) && (!group.HasOwnProp("roomStage") || !group.roomStage)
+                this.AddGroupReceives(required, group.name)
+        for rule in actions.rules.rules
+            if rule.enabled
+                for condition in rule.conditions
+                    if !condition.HasOwnProp("enabled") || condition.enabled {
+                        if condition.gate
+                            required[condition.gate] := true
+                        if condition.kind = 7
+                            required[condition.value] := true
+                    }
+        for steps in [this.groupSteps, this.afterMatch]
+            for index in steps {
+                step := this.steps[index]
+                if receive := this.ReceiveName(step)
+                    required[receive] := true
+                this.AddGroupReceives(required, step.group)
+            }
+        for item in actions.tx.items
+            if !roomRegions.Has(item.region) || required.Has(item.name)
+                scope[item.name] := true
+        Loop actions.tx.items.Length + 1 {
+            count := scope.Count
+            for item in actions.tx.items
+                if scope.Has(item.name) {
+                    this.AddGroupReceives(scope, item.owner)
+                    if item.mode = 2 && item.stop
+                        scope[item.stop] := true
+                }
+            if count = scope.Count
+                break
+        }
+        return scope
     }
 
     AddGroupReceives(scope, name) {

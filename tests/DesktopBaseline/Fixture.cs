@@ -23,20 +23,34 @@ internal sealed class Fixture : Form
 
     private readonly int sizePercent;
     private readonly bool holdStart;
+    private bool holdContinue;
+    private readonly AssetScene? assetScene;
+    private string chat = "";
     private Form? cover;
     private string screen;
     private bool gate;
 
-    private Fixture(string title, string initial, int sizePercent, bool holdStart, bool gate)
+    private Fixture(string title, string initial, int sizePercent, bool holdStart, bool gate, AssetScene? assetScene)
     {
         this.sizePercent = sizePercent;
         this.holdStart = holdStart;
         this.gate = gate;
+        this.assetScene = assetScene;
         screen = initial;
         Text = title;
         AutoScaleMode = AutoScaleMode.None;
-        ClientSize = new Size(ReferenceSize.Width * sizePercent / 100, ReferenceSize.Height * sizePercent / 100);
-        StartPosition = FormStartPosition.CenterScreen;
+        if (assetScene is not null)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            Location = Screen.PrimaryScreen!.Bounds.Location;
+            ClientSize = assetScene.Size;
+        }
+        else
+        {
+            ClientSize = new Size(ReferenceSize.Width * sizePercent / 100, ReferenceSize.Height * sizePercent / 100);
+            StartPosition = FormStartPosition.CenterScreen;
+        }
         BackColor = Color.White;
         DoubleBuffered = true;
     }
@@ -44,7 +58,8 @@ internal sealed class Fixture : Form
     internal static void Run(string[] args)
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        using var form = new Fixture(args[0], args[1], int.Parse(args[2]), args[3] == "1", args[4] == "1");
+        using var assets = args.Length >= 7 ? new AssetScene(args[5], args[6] == "1") : null;
+        using var form = new Fixture(args[0], args[1], int.Parse(args[2]), args[3] == "1", args[4] == "1", assets);
         form.Shown += (_, _) =>
         {
             form.Update();
@@ -69,6 +84,8 @@ internal sealed class Fixture : Form
                 }
                 else if (command.StartsWith("gate=", StringComparison.Ordinal))
                     gate = command == "gate=1";
+                else if (command == "hold-continue")
+                    holdContinue = true;
                 else
                     screen = command;
                 Invalidate();
@@ -86,10 +103,25 @@ internal sealed class Fixture : Form
     {
         base.OnMouseDown(e);
         var point = new Point(e.X * 100 / sizePercent, e.Y * 100 / sizePercent);
+        if (assetScene is not null)
+        {
+            var hit = assetScene.GetHit(screen, point);
+            if (hit is null)
+                return;
+            Report("click", hit);
+            if (Next.TryGetValue(screen, out var assetNext))
+            {
+                screen = screen == "Start" && holdStart ? "Loading" : assetNext;
+                Invalidate();
+                Update();
+            }
+            return;
+        }
         if (Primary.Contains(point) && Next.TryGetValue(screen, out var next))
         {
             Report("click", screen);
-            screen = screen == "Start" && holdStart ? "Loading" : next;
+            screen = (screen == "Start" && holdStart) || (screen == "Continue" && holdContinue)
+                ? "Loading" : next;
             Invalidate();
             Update();
         }
@@ -103,10 +135,32 @@ internal sealed class Fixture : Form
         }
     }
 
+    protected override void WndProc(ref Message message)
+    {
+        const int wmChar = 0x0102;
+        if (assetScene is not null && message.Msg == wmChar)
+        {
+            var character = (char)message.WParam;
+            if (character == '\r' && chat.Length != 0)
+            {
+                Report("chat", chat);
+                chat = "";
+            }
+            else if (!char.IsControl(character))
+                chat += character;
+        }
+        base.WndProc(ref message);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         var g = e.Graphics;
+        if (assetScene is not null)
+        {
+            assetScene.Draw(g, screen);
+            return;
+        }
         var ratio = sizePercent / 100f;
         g.ScaleTransform(ratio, ratio);
         if (Array.IndexOf(Screens, screen) is var button && button >= 0)

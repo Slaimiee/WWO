@@ -42,6 +42,7 @@
     }
 
     Invalidate() {
+        this.imageSearches := Map()
         this.published := Map()
         this.nextScan := 0
         this.scopeKey := ""
@@ -82,7 +83,7 @@
         }
     }
 
-    Sample(hwnd, client, cache, publishRules := 0, pruneRules := 0, background := false, scope := 0) {
+    Sample(hwnd, client, cache, publishRules := 0, pruneRules := 0, background := false, scope := 0, sliceImages := true) {
         global studioBridge
         now := A_TickCount
         scopeKey := (scope ? "setup" : "all") (background ? "|covered" : "")
@@ -94,6 +95,9 @@
             return
         }
         this.scopeKey := scopeKey
+        for name in this.imageSearches.Clone()
+            if (scope && !scope.Has(name)) || background
+                this.imageSearches.Delete(name)
         this.nextScan := now + this.macro.interval
         for name in this.published
             if this.actions.live.Has(name)
@@ -103,8 +107,8 @@
         ; Start from current signals each pass, so circular Receives cannot activate themselves.
         Loop this.items.Length + 1 {
             count := this.actions.live.Count
-            if publishRules
-                publishRules.Call()
+            if !background
+                this.PrimeText(hwnd, client, cache, scope, checked)
             for item in this.items {
                 if (scope && !scope.Has(item.name)) || (background && !this.CanScanBackground(item)) || checked.Has(item.name)
                     continue
@@ -122,9 +126,12 @@
                     source := ["Ảnh", "OCR", "Điểm ảnh", "FindText"][item.source]
                     detail := source " · " item.region " · " SubStr(item.value, 1, 130)
                     this.macro.ScanProgress("signal", item.name, item.name, "scanning", detail, item.owner)
-                    try matched := this.Matches(item, hwnd, client, cache)
+                    try matched := this.Matches(item, hwnd, client, cache,
+                        sliceImages && this.macro.scanning && this.macro.background)
                     catch as err {
                         this.macro.ScanCheckpoint()
+                        if this.imageSearches.Has(item.name)
+                            this.imageSearches.Delete(item.name)
                         this.macro.ScanProgress("signal", item.name, item.name, "error", err.Message, item.owner)
                         this.actions.signalError := item.name " — " err.Message
                         if IsSet(studioBridge)
@@ -133,6 +140,10 @@
                     }
                     if IsSet(studioBridge)
                         studioBridge.Diagnostic("tx/" item.name)
+                    if !IsObject(matched) && matched = -1 {
+                        this.macro.ScanProgress("signal", item.name, item.name, "pending", detail, item.owner)
+                        continue
+                    }
                     if !matched {
                         this.macro.ScanProgress("signal", item.name, item.name, "miss", detail, item.owner)
                         continue
@@ -152,11 +163,15 @@
                 this.published[item.name] := value
                 this.actions.live[item.name] := value
             }
+            if publishRules
+                publishRules.Call()
             if this.actions.live.Count = count
                 break
         }
         stopped := []
         for item in this.items {
+            if this.imageSearches.Has(item.name) && (!this.actions.IsActive(item.owner) || this.state.Has(item.name))
+                this.imageSearches.Delete(item.name)
             if item.mode = 2 && item.stop && this.actions.live.Has(item.stop)
                 && (this.published.Has(item.name) || this.state.Has(item.name))
                 stopped.Push(item.name)
@@ -181,7 +196,24 @@
             if !this.published.Has(item.name) || this.state.Has(item.name) || item.mode = 1
                 continue
             this.state[item.name] := {stopped: false, latched: item.mode = 2,
-                until: item.mode = 3 ? now + Max(900, this.macro.interval * 2) : 0, payload: this.published[item.name].payload}
+                until: item.mode = 3 ? A_TickCount + Max(900, this.macro.interval * 2) : 0, payload: this.published[item.name].payload}
+        }
+    }
+
+    PrimeText(hwnd, client, cache, scope, checked) {
+        started := 0
+        for item in this.items {
+            if item.source != 2 || (scope && !scope.Has(item.name)) || checked.Has(item.name)
+                || this.IsPngName(item.value) || !this.actions.IsActive(item.owner) || this.state.Has(item.name)
+                continue
+            this.macro.ScanCheckpoint()
+            ; Errors still belong to the individual matcher and its normal diagnostics.
+            try {
+                if this.actions.rules.PrimeText(item.region, hwnd, client, cache, started + 1)
+                    started += 1
+            }
+            if started >= 4
+                break
         }
     }
 
@@ -192,7 +224,10 @@
             this.actions.live.Delete(name)
     }
 
-    Matches(item, hwnd, client, cache) {
+    Matches(item, hwnd, client, cache, sliced := false) {
+        if item.source = 2 && this.IsPngName(item.value)
+            throw Error("Tín hiệu " item.name " đang dùng OCR nhưng giá trị là " item.value
+                . ". Hãy chọn Ảnh PNG hoặc nhập chữ cần nhận diện.")
         area := this.actions.rules.ScreenArea(item.region, client)
         if !area
             return false
@@ -207,7 +242,18 @@
         if item.source = 1 {
             if !this.templates.Has(item.value)
                 throw Error("Chưa có " item.value ".")
-            hit := this.macro.Find(hwnd, area, this.templates[item.value], cache)
+            search := 0
+            if sliced {
+                bounds := Format("{}|{}|{}|{}|{}|{}", hwnd, area.x - client.x, area.y - client.y, area.w, area.h,
+                    client.w "|" client.h)
+                search := this.imageSearches.Get(item.name, 0)
+                if !search || search.bounds != bounds
+                    this.imageSearches[item.name] := search := {bounds: bounds, row: -1, attempt: 1}
+                search.until := A_TickCount + 25
+            }
+            hit := this.macro.Find(hwnd, area, this.templates[item.value], cache, search)
+            if !IsObject(hit) && hit = -1
+                return -1
             return hit ? this.Position(item.region, client, hit.x, hit.y, hit.w, hit.h) : false
         }
         for line in this.actions.rules.ReadText(item.region, hwnd, client, cache).lines
@@ -222,6 +268,8 @@
             }
         return false
     }
+
+    IsPngName(value) => RegExMatch(value, "i)^[a-z0-9_-]+\.png$")
 
     FindBound(hwnd, area, pattern) {
         backend := this.RequireFindText()
@@ -403,6 +451,8 @@
             } else if source = 2 {
                 if !value
                     throw Error("Nhập biểu thức OCR.")
+                if this.IsPngName(value)
+                    throw Error("Đã nhập tên ảnh PNG. Chọn cách nhận diện Ảnh hoặc nhập chữ cần khớp với OCR.")
                 RegExMatch("", value)
             } else if source = 3
                 this.ParsePixel(value, &x, &y, &color, &tolerance)

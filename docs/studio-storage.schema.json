@@ -80,6 +80,8 @@
             "ifText",
             "log",
             "typeText",
+            "key",
+            "wolfChat",
             "action",
             "stop",
             "forever",

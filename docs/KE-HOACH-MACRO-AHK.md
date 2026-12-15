@@ -1,6 +1,6 @@
 # Kế hoạch phát triển Wolvesville Studio
 
-Ngày 15/12/2026 · Bước 1 đã được duyệt
+Ngày 15/12/2026 · Đã kiểm thử Bước 1–2
 
 ## Hiện trạng
 
@@ -61,6 +61,12 @@ Kết quả thực thi ngày 15/12/2026 với AutoHotkey v2 và đường Named 
 - Chọn mục tiêu dựa trên bằng chứng màn hình và Receive hiện hành. Có thể bắt đầu từ giữa hoặc cuối, hoặc tự quay về luồng trước mà không kẹt ở một bước cũ.
 - Khi đã xác nhận kết quả, hủy việc trong trận trước khi thực hiện Continue. Xác nhận vào trận bằng một dấu hiệu in-game thật, đồng thời vẫn nhận được trận bắt đầu bằng tay.
 - Giữ ranh giới nhóm/Receive, thứ tự ứng viên cấu hình và một thao tác xác nhận mỗi lần chuyển. So sánh đầu ra chạy thật và chạy thử cho cùng điều kiện.
+
+Kết quả Bước 2 trên cửa sổ giả lập dùng AutoHotkey và Named Pipe thật. Cả bảy ca ASSET đạt với vùng và PNG sao từ hồ sơ. Baseline trước sửa đã tái hiện End Game tắt, không gửi chat số và vote nhầm vào ô mình. Sau sửa, Continue được bấm sau khoảng 1,7–1,8 giây tính từ lệnh chạy khi fixture đã mở ở màn hình kết quả. Hai ca có và thiếu ảnh tiêu đề đều đi qua Play again và OK.
+
+Các ca luồng phòng xác nhận mở được từ Play, Custom, Create, Start hoặc màn kết quả. Ca quay về phòng bằng tay tìm lại Start. Ca Loading giữ nguyên trạng thái chờ tới khi có tín hiệu vào trận. Thẻ vai Sói đọc được trước đồng hồ được giữ sang trận. Luật theo ảnh tên hồng báo đúng ô của mình và dùng ảnh vai cùng ô.
+
+Luật Chat dùng ô nhập `chat-input`. Nếu ô couple có icon Sói, gửi số ô couple. Nếu mình là Sói và có Sói khác, gửi số ô của mình rồi từng số ô Sói khác, mỗi số kết thúc bằng Enter. Ở Voting, dùng phiếu bàn tay đọc được hoặc dùng icon Sói có `vote.png` tại vùng tương ứng. Ca thử có Sói ở ô 2 nhưng thiếu `vote.png` đã bỏ qua ô 2 và bấm ô 3. Chưa đo các ca này trên trận Wolvesville thật.
 
 ### Step 3 — P0 · Làm vững tín hiệu, nhận diện và dừng phiên
 

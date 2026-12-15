@@ -461,21 +461,31 @@
         for line in lines {
             if !RegExMatch(line, "i)^\s*(Night|Discussion|Voting)\b(?:\s+time\b)?\s*(.*)$", &heading)
                 continue
-            remainder := Trim(heading[2], " :-[]`t")
+            remainder := Trim(heading[2], " :–—-[]()`t")
             seconds := this.ParseSeconds(remainder)
-            if remainder != "" && seconds < 0
-                continue
             if clock.phase && clock.phase != heading[1]
                 return {phase: "", time: -1, observed: observed}
             clock.phase := StrTitle(heading[1])
             if seconds >= 0
                 clock.time := seconds
         }
+        if clock.phase && clock.time < 0 {
+            for line in lines {
+                if !RegExMatch(line, "i)^\s*\d{1,3}\s*s\s*$")
+                    continue
+                seconds := this.ParseSeconds(line)
+                if clock.time >= 0 && clock.time != seconds {
+                    clock.time := -1
+                    break
+                }
+                clock.time := seconds
+            }
+        }
         return clock
     }
 
     ParseSeconds(text) {
-        if RegExMatch(text, "i)^\s*(?:(\d{1,2})\s*:\s*)?(\d{1,3})\s*(?:s|giây)?\s*$", &time)
+        if RegExMatch(text, "i)^\s*(?:(\d{1,2})\s*:\s*)?(\d{1,3})\s*(?:secs?|s|giây)?\s*$", &time)
             return (time[1] ? Integer(time[1]) * 60 : 0) + Integer(time[2])
         return -1
     }

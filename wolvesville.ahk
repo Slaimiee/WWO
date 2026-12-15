@@ -320,6 +320,7 @@ class WolvesvilleMacro {
         this.state := "idle"
         this.scanning := false
         this.stopRequested := false
+        this.matchInputCheckAt := 0
         this.setup.templates := Map()
         this.capture := 0
         this.interval := 450
@@ -476,7 +477,6 @@ class WolvesvilleMacro {
             this.match := 0
             this.homeMatch := 0
             if this.startPending {
-                this.startPending.missing := 0
                 this.startPending.retryAt := A_TickCount + 4000
             }
             this.rules.ResetScan()
@@ -615,44 +615,77 @@ class WolvesvilleMacro {
         this.scanStage := verifyRoom || returning ? "Sau trận · tìm đường về phòng"
             : inMatch ? "Trong trận"
             : this.steps[this.step].stage = 3 ? "Sau trận" : "Vào phòng và bắt đầu trận"
-        current := this.steps[this.step]
-        receive := this.setup.ReceiveName(current)
-        checkedCurrent := false
         result := 0
-        candidates := this.setup.Candidates(this.step, verifyRoom)
-        if inMatch && !current.group && !receive && candidates.Length && this.step = candidates[1] {
-            checkedCurrent := true
-            found := this.setup.Find(this.step, hwnd, area, client, cache)
-            if found
-                result := {index: this.step, area: found}
-        }
-        if inMatch && !result {
-            this.rules.RefreshSignals(hwnd, client, cache)
-        } else if !result {
+        priorityExit := false
+        if inMatch {
+            checkedAt := A_TickCount
+            result := this.FindMatchExit(hwnd, area, client, cache)
+            priorityExit := !!result
+            if !result {
+                this.rules.actions.Update(hwnd, client, cache)
+                clock := this.rules.actions.clock
+                if clock.phase && clock.time != 0 {
+                    this.rules.RefreshSignals(hwnd, client, cache, this.setup.MatchSignals(), true)
+                    result := this.FindMatchExit(hwnd, area, client, cache, true)
+                    priorityExit := !!result
+                    if !result && A_TickCount - checkedAt >= this.interval {
+                        checkedAt := A_TickCount
+                        fresh := Map()
+                        result := this.FindMatchExit(hwnd, area, client, fresh, true)
+                        if result {
+                            priorityExit := true
+                            cache := fresh
+                        }
+                    }
+                    if !result
+                        result := this.setup.FindGroupStep(hwnd, area, client, cache)
+                    if !result {
+                        this.match := 0
+                        this.message.Text := "Đang theo dõi trận · " clock.phase "."
+                        this.RunMatchActions(hwnd, client, cache, checkedAt)
+                        return
+                    }
+                } else {
+                    this.rules.actions.tx.Sample(hwnd, client, cache, 0, 0, false, this.setup.ScanSignals(this.step, false))
+                    if this.TryRecoverLobby(hwnd, area, client, cache)
+                        return
+                    result := this.setup.FindReadyStep(this.step, false, hwnd, area, client, cache)
+                    if !result && (this.TryRecoverFlow(hwnd, area, client, cache))
+                        return
+                    if !result
+                        this.rules.RefreshSignals(hwnd, client, cache, 0, true)
+                }
+            }
+            if result && this.steps[result.index].stage = 3
+                this.PublishMatchExit(result.index, hwnd, client, cache)
+        } else {
             this.rules.actions.ClearLive()
             scope := this.setup.ScanSignals(this.step, verifyRoom)
             this.rules.actions.tx.Sample(hwnd, client, cache, 0, 0, false, scope)
             this.rules.actions.Report(false)
+            if returning && !verifyRoom && this.TryRecoverLobby(hwnd, area, client, cache)
+                return
         }
         this.ScanCheckpoint()
-        if (verifyRoom || returning) && !this.setup.home {
-            if this.setup.IsReady(this.steps[this.setup.entry]) {
-                if this.RecoverHome(hwnd, area, client, cache)
-                    return
-            } else
-                this.homeMatch := 0
-        }
         if verifyRoom
             this.message.Text := "Đã bấm nút về phòng. Đang chờ nhận diện giao diện phòng."
         else if this.step = this.setup.after
             this.message.Text := "Đang theo dõi trận. Chờ bước " this.steps[this.step].label "."
         if !result
-            result := this.setup.FindReadyStep(this.step, verifyRoom, hwnd, area, client, cache, !checkedCurrent)
-        if !result && returning && this.setup.IsReady(this.steps[this.setup.start])
-            && (found := this.setup.Find(this.setup.start, hwnd, area, client, cache)) {
-            verifyRoom := true
-            result := {index: this.setup.start, area: found}
+            result := this.setup.FindReadyStep(this.step, verifyRoom, hwnd, area, client, cache)
+        if !result && !inMatch && !verifyRoom && !returning && this.steps[this.step].stage < 3 {
+            this.rules.actions.Update(hwnd, client, cache)
+            if this.HasMatchEvidence(hwnd, client, cache) {
+                this.EnterConfirmedMatch()
+                return
+            }
         }
+        if result && !inMatch && this.steps[this.step].stage < 3 && this.steps[result.index].stage = 3 {
+            this.PublishMatchExit(result.index, hwnd, client, cache)
+            priorityExit := true
+        }
+        if !result && !inMatch && this.TryRecoverFlow(hwnd, area, client, cache)
+            return
         if !result && inMatch
             result := this.setup.FindGroupStep(hwnd, area, client, cache)
         if !result {
@@ -661,7 +694,7 @@ class WolvesvilleMacro {
                     : "Đang quét các bước đủ điều kiện trong Luồng phòng."
             this.match := 0
             if inMatch
-                this.rules.RunFrame(hwnd, client, cache)
+                this.RunMatchActions(hwnd, client, cache, checkedAt)
             return
         }
         index := result.index
@@ -672,7 +705,8 @@ class WolvesvilleMacro {
         x := found.x
         y := found.y
         fixedStart := index = this.setup.start && step.HasOwnProp("clickRegion")
-        if !this.match || this.match.index != index || (!fixedStart && (Abs(x - this.match.x) > 3 || Abs(y - this.match.y) > 3)) {
+        if !priorityExit && (!this.match || this.match.index != index
+            || (!fixedStart && (Abs(x - this.match.x) > 3 || Abs(y - this.match.y) > 3))) {
             this.match := {index: index, x: x, y: y, since: A_TickCount}
             if !verifyRoom && index = this.setup.start {
                 this.setup.ScanStep(index, "waiting", "Đã thấy nút · chờ 1,5 giây")
@@ -701,11 +735,14 @@ class WolvesvilleMacro {
             this.message.Text := "Đã nhận diện " step.label " nhưng chưa bấm được. Kiểm tra vùng bấm và cửa sổ đã khóa."
             return
         }
+        if inMatch && step.stage = 3 && this.scanStage != "Sau trận"
+            this.rules.CancelRoundWork()
         if index = this.setup.start {
             this.scanLastStep := step.label
             this.setup.ScanStep(index, "done", "Đã bấm · chờ xác nhận chuyển màn hình")
             SetTimer(this.startCheck, 0)
-            this.startPending := {retryAt: A_TickCount + 4000, attempts: 1, missing: 0}
+            this.rules.ResetRound()
+            this.startPending := {retryAt: A_TickCount + 4000, attempts: 1}
             this.message.Text := "Đã gửi thao tác bấm Start Game. Đang xác nhận chuyển màn hình."
             this.match := 0
             return
@@ -726,27 +763,115 @@ class WolvesvilleMacro {
             this.verifying := true
         }
         this.match := 0
-        this.nextScan := A_TickCount + 700
+        this.nextScan := A_TickCount + (priorityExit ? 0 : 700)
+    }
+
+    FindMatchExit(hwnd, area, client, cache, includeGated := false) {
+        for index in this.setup.afterMatch {
+            step := this.steps[index]
+            if !this.setup.completedSteps.Has(index) && (includeGated || (!step.group && !this.setup.ReceiveName(step)))
+                && this.setup.CanScanStep(index)
+                && (found := this.setup.Find(index, hwnd, area, client, cache))
+                return {index: index, area: found}
+        }
+        return 0
+    }
+
+    TryRecoverFlow(hwnd, area, client, cache, allRoom := false) {
+        result := this.setup.FindRecoveryStep(this.step, allRoom || this.verifying, hwnd, area, client, cache)
+        if !result
+            return false
+        return this.ApplyFlowRecovery(result.index)
+    }
+
+    TryRecoverLobby(hwnd, area, client, cache) {
+        index := this.setup.start
+        if this.setup.CanScanStep(index) && this.setup.Find(index, hwnd, area, client, cache)
+            return this.ApplyFlowRecovery(index)
+        return false
+    }
+
+    ApplyFlowRecovery(index) {
+        this.step := index
+        this.verifying := false
+        this.startPending := 0
+        this.matchReady := 0
+        this.homeMatch := 0
+        this.match := 0
+        this.setup.completedSteps.Clear()
+        SetTimer(this.startCheck, 0)
+        this.rules.ResetRound()
+        this.rules.actions.Report(false)
+        this.nextScan := A_TickCount
+        this.scanStage := "Phát hiện màn hình trước"
+        this.message.Text := "Đã trở về luồng phòng · " this.steps[this.step].label "."
+        return true
+    }
+
+    PublishMatchExit(index, hwnd, client, cache) {
+        this.scanStage := "Sau trận"
+        this.rules.CancelRoundWork()
+        actions := this.rules.actions
+        actions.ClearLive()
+        scope := Map()
+        scope.CaseSense := "Off"
+        for item in actions.tx.items {
+            if item.region = this.steps[index].region || item.name = "End Game"
+                scope[item.name] := true
+            ; The end signal may read a result heading outside the button region.
+            if item.mode = 2 && item.stop && actions.tx.state.Has(item.name)
+                scope[item.stop] := true
+        }
+        ; A recognized, eligible post-round button is also evidence for the built-in end signal.
+        confirmedEnd := ObjBindMethod(this, "PublishConfirmedEnd")
+        actions.tx.Sample(hwnd, client, cache, confirmedEnd, 0, false, scope, false)
+        confirmedEnd.Call()
+        actions.Report(false)
+    }
+
+    PublishConfirmedEnd() {
+        actions := this.rules.actions
+        for item in actions.tx.items {
+            if item.name != "End Game" || item.owner || actions.live.Has(item.name)
+                continue
+            actions.live[item.name] := {seat: 0, seats: Map(), signal: "",
+                deadline: 0x7FFFFFFFFFFFFFFF, payload: {type: "Value", value: WolvesvilleJson.True}}
+            this.ScanProgress("signal", item.name, item.name, "matched", "Đã nhận diện giao diện sau trận")
+            break
+        }
+    }
+
+    RunMatchActions(hwnd, client, cache, checkedAt) {
+        this.matchInputCheckAt := checkedAt
+        try this.rules.RunFrame(hwnd, client, cache)
+        finally this.matchInputCheckAt := 0
     }
 
     ConfirmStarted(hwnd, area, client, cache) {
         pending := this.startPending
         index := this.setup.start
-        found := this.setup.Find(index, hwnd, area, client, cache)
-        if !found {
-            pending.missing += 1
-            this.setup.ScanStep(index, "waiting", "Nút Start đã biến mất · xác nhận chuyển màn hình " pending.missing "/2")
-            if pending.missing < 2
-                return
+        if this.FindMatchExit(hwnd, area, client, cache) {
             this.startPending := 0
-            this.rules.ResetRound(true)
-            this.setup.completedSteps.Clear()
             this.step := this.setup.after
-            this.matchReady := this.nextScan := A_TickCount + 700
-            this.message.Text := "Nút Start Game đã biến mất. Đang chuyển sang theo dõi trận."
+            this.matchReady := this.nextScan := A_TickCount
             return
         }
-        pending.missing := 0
+        this.rules.actions.Update(hwnd, client, cache)
+        if this.HasMatchEvidence(hwnd, client, cache) {
+            this.EnterConfirmedMatch()
+            return
+        }
+        this.SampleIntroRole(hwnd, client, cache)
+        found := this.setup.Find(index, hwnd, area, client, cache)
+        if !found {
+            this.setup.ScanStep(index, "waiting", "Nút Start đã biến mất · chờ nhận diện pha trong trận")
+            if A_TickCount >= pending.retryAt {
+                pending.retryAt := A_TickCount + 1000
+                this.rules.actions.tx.Sample(hwnd, client, cache, 0, 0, false, this.setup.ScanSignals(index, true))
+                this.TryRecoverFlow(hwnd, area, client, cache, true)
+            }
+            return
+        }
         this.setup.ScanStep(index, "waiting", "Nút Start vẫn còn · đang chờ game chuyển màn hình")
         if A_TickCount < pending.retryAt
             return
@@ -769,13 +894,88 @@ class WolvesvilleMacro {
         }
     }
 
-    Find(hwnd, area, templates, cache := unset) {
+    HasMatchEvidence(hwnd, client, cache) {
+        actions := this.rules.actions
+        if actions.clock.phase
+            return true
+        for item in actions.tx.items
+            if item.name = "In Game" && !item.owner {
+                try return !!actions.tx.Matches(item, hwnd, client, cache)
+                catch {
+                    this.ScanCheckpoint()
+                    return false
+                }
+            }
+        return false
+    }
+
+    IntroRoleScope() {
+        scope := Map()
+        scope.CaseSense := "Off"
+        for item in this.rules.actions.tx.items
+            if item.region = "role" && item.mode = 2 && item.stop = "End Game"
+                scope[item.name] := true
+        return scope
+    }
+
+    SampleIntroRole(hwnd, client, cache) {
+        actions := this.rules.actions
+        scope := this.IntroRoleScope()
+        if scope.Count {
+            actions.tx.Sample(hwnd, client, cache, 0, 0, false, scope, false)
+            actions.Report(false)
+        }
+    }
+
+    EnterConfirmedMatch() {
+        ; Retain role cards actually seen during the intro, without running match rules on the loading screen.
+        tx := this.rules.actions.tx
+        intro := Map()
+        if this.startPending {
+            for name in this.IntroRoleScope()
+                if tx.state.Has(name) && tx.state[name].latched && tx.published.Has(name)
+                    intro[name] := {state: tx.state[name], value: tx.published[name]}
+        }
+        this.startPending := 0
+        this.rules.ResetRound(true)
+        for name, detection in intro {
+            tx.state[name] := detection.state
+            tx.published[name] := detection.value
+        }
+        this.setup.completedSteps.Clear()
+        this.step := this.setup.after
+        this.matchReady := this.nextScan := A_TickCount
+        this.message.Text := "Đã nhận diện pha trong trận."
+    }
+
+    Find(hwnd, area, templates, cache := unset, search := 0) {
         if !area
             return 0
         if this.background {
             client := this.ClientArea(hwnd)
             frame := this.BackgroundFrame(hwnd, client, IsSet(cache) ? cache : Map())
-            if this.scanning && (!this.currentImageScan || this.currentImageScan.frame == frame) {
+            if search {
+                fresh := frame
+                x := area.x - client.x, y := area.y - client.y
+                if search.HasOwnProp("hit") {
+                    hit := search.hit
+                    if fresh.PixelsMatch(fresh.Pixels(), hit.bitmap.Pixels(), hit.x, hit.y,
+                        hit.bitmap.w, hit.bitmap.h, this.tolerance, hit.bitmap.HasOwnProp("masked"))
+                        return this.ImagePosition(hit, client)
+                    search.DeleteProp("hit")
+                }
+                if search.HasOwnProp("miss") {
+                    if fresh == search.frame || fresh.SamePixels(search.frame, x, y, area.w, area.h) {
+                        search.frame := fresh
+                        return 0
+                    }
+                    search.DeleteProp("miss")
+                    search.DeleteProp("frame")
+                }
+                if !search.HasOwnProp("frame")
+                    search.frame := fresh
+                frame := search.frame
+            } else if this.scanning && (!this.currentImageScan || this.currentImageScan.frame == frame) {
                 if !this.currentImageScan
                     this.currentImageScan := {frame: frame, matches: Map(), unchanged: Map()}
                 scan := this.currentImageScan
@@ -801,8 +1001,11 @@ class WolvesvilleMacro {
         sx := area.HasOwnProp("sx") ? area.sx : 1
         sy := area.HasOwnProp("sy") ? area.sy : 1
         seen := Map()
+        attempt := 0
         ; Try the calibrated size for all variants before trying object size changes.
-        for ratio in [1, 0.95, 1.05, 0.9, 1.1, 0.8, 1.2] {
+        ratios := area.HasOwnProp("calibrated") && area.calibrated
+            ? [1, 0.95, 1.05] : [1, 0.95, 1.05, 0.9, 1.1, 0.8, 1.2]
+        for ratio in ratios {
             for sample in templates {
                 this.ScanCheckpoint()
                 if !this.background && !WinActive(hwnd)
@@ -817,11 +1020,33 @@ class WolvesvilleMacro {
                 if w > area.w || h > area.h || sizes.Has(key)
                     continue
                 sizes[key] := true
+                attempt += 1
+                if search {
+                    if attempt < search.attempt
+                        continue
+                    search.attempt := attempt
+                    if A_TickCount >= search.until
+                        return -1
+                }
                 bitmap := this.ScaledSample(sample, w, h)
                 if this.background {
-                    hit := frame.FindPixels(bitmap, area.x - client.x, area.y - client.y, area.w, area.h, this.tolerance, ObjBindMethod(this, "ScanCheckpoint"))
+                    hit := frame.FindPixels(bitmap, area.x - client.x, area.y - client.y, area.w, area.h,
+                        this.tolerance, ObjBindMethod(this, "ScanCheckpoint"), search)
+                    if !IsObject(hit) && hit = -1
+                        return -1
+                    if search
+                        search.row := -1
                     if hit {
                         match := {x: hit.x, y: hit.y, w: w, h: h, label: sample.label}
+                        if search {
+                            search.attempt := 1
+                            search.DeleteProp("frame")
+                            if fresh != frame && !fresh.PixelsMatch(fresh.Pixels(), bitmap.Pixels(), hit.x, hit.y, w, h,
+                                this.tolerance, bitmap.HasOwnProp("masked"))
+                                return -1
+                            match.bitmap := bitmap
+                            search.hit := match
+                        }
                         if IsSet(matches)
                             matches[region] := match
                         return this.ImagePosition(match, client)
@@ -844,6 +1069,10 @@ class WolvesvilleMacro {
         }
         if IsSet(matches)
             matches[region] := 0
+        if search {
+            search.attempt := 1
+            search.miss := true
+        }
         return 0
     }
 
@@ -881,9 +1110,11 @@ class WolvesvilleMacro {
         return cache["backgroundFrame"]
     }
 
-    ClickTarget(hwnd, x, y) {
+    ClickTarget(hwnd, x, y, focusEdit := false) {
         this.ScanCheckpoint()
         if !this.manager.CheckBinding() || this.manager.bound.hwnd != hwnd
+            return false
+        if !this.CanSendMatchInput(hwnd)
             return false
         if this.background {
             client := this.ClientArea(hwnd)
@@ -898,6 +1129,8 @@ class WolvesvilleMacro {
                     return false
                 child := DllCall("ChildWindowFromPointEx", "Ptr", target, "Int64", NumGet(point, "Int64"), "UInt", 7, "Ptr")
                 if !child || child = target {
+                    if focusEdit && WinActive(hwnd) && WinGetClass(target) = "Edit"
+                        ControlFocus(target)
                     coordinates := (NumGet(point, 0, "Int") & 0xFFFF) | ((NumGet(point, 4, "Int") & 0xFFFF) << 16)
                     if !DllCall("PostMessageW", "Ptr", target, "UInt", 0x0201, "UPtr", 1, "Ptr", coordinates, "Int")
                         return false
@@ -912,6 +1145,34 @@ class WolvesvilleMacro {
             Click(x, y)
         }
         return true
+    }
+
+    CanSendMatchInput(hwnd) {
+        if this.matchInputCheckAt = -1
+            return false
+        if this.matchInputCheckAt && A_TickCount - this.matchInputCheckAt >= this.interval {
+            this.matchInputCheckAt := A_TickCount
+            client := this.ClientArea(hwnd)
+            area := this.background ? client : this.VisibleClient(hwnd)
+            if area && this.FindMatchExit(hwnd, area, client, Map()) {
+                this.matchInputCheckAt := -1
+                this.nextScan := A_TickCount
+                return false
+            }
+        }
+        return true
+    }
+
+    KeyTarget(hwnd) {
+        thread := DllCall("GetWindowThreadProcessId", "Ptr", hwnd, "Ptr", 0, "UInt")
+        info := Buffer(8 + 6 * A_PtrSize + 16, 0)
+        NumPut("UInt", info.Size, info)
+        if thread && DllCall("GetGUIThreadInfo", "UInt", thread, "Ptr", info, "Int") {
+            focus := NumGet(info, 8 + A_PtrSize, "Ptr")
+            if focus && DllCall("GetAncestor", "Ptr", focus, "UInt", 2, "Ptr") = hwnd
+                return focus
+        }
+        return hwnd
     }
 
     RecoverHome(hwnd, area, client, cache) {
@@ -1441,7 +1702,7 @@ class ScreenBitmap {
         return true
     }
 
-    FindPixels(sample, x, y, w, h, tolerance, checkpoint := 0) {
+    FindPixels(sample, x, y, w, h, tolerance, checkpoint := 0, search := 0) {
         left := Max(0, x), top := Max(0, y)
         right := Min(this.w, x + w) - sample.w
         bottom := Min(this.h, y + h) - sample.h
@@ -1459,7 +1720,7 @@ class ScreenBitmap {
         if flat >= 0
             return this.PixelsMatch(pixels, reference, left, top, sample.w, sample.h, tolerance, masked)
                 ? {x: left, y: top} : 0
-        palette := this.SmallPalette(left, top, width, height, checkpoint)
+        palette := search ? 0 : this.SmallPalette(left, top, width, height, checkpoint)
         if palette {
             for anchor in anchors {
                 present := false
@@ -1476,10 +1737,15 @@ class ScreenBitmap {
         minBlue := Max(0, (first[3] & 255) - tolerance)
         maxBlue := Min(255, (first[3] & 255) + tolerance)
         columns := right - left + 1
-        Loop bottom - top + 1 {
+        firstRow := search ? Max(top, search.row) : top
+        Loop bottom - firstRow + 1 {
             if checkpoint
                 checkpoint.Call()
-            row := top + A_Index - 1
+            row := firstRow + A_Index - 1
+            if search && A_TickCount >= search.until {
+                search.row := row
+                return -1
+            }
             offset := 4 * ((row + first[2]) * this.w + left + first[1])
             Loop columns {
                 color := NumGet(pixels, offset, "UInt")

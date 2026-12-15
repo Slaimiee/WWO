@@ -6,11 +6,21 @@
     }
 
     Reset() {
+        if this.HasOwnProp("active")
+            this.Cancel()
         this.active := Map()
         this.pulses := Map()
         this.pulses.CaseSense := "Off"
         this.variables := Map()
         this.variables.CaseSense := "Off"
+    }
+
+    Cancel() {
+        for index, program in this.active
+            for id, session in program.threads
+                this.Finish(index, session)
+        this.active.Clear()
+        this.pulses.Clear()
     }
 
     Has(rule) {
@@ -113,6 +123,19 @@
                 content := this.expressions.Parse(item.a)
                 if content.kind != "t" || Trim(content.value) = "" || StrLen(content.value) > 1000 || RegExMatch(content.value, "[\x00-\x1f\x7f]")
                     throw Error("Nhập nội dung một dòng, tối đa 1000 ký tự.")
+            case "key":
+                if !RegExMatch(item.a, "i)^[a-z0-9]$")
+                    throw Error("Nhập một phím chữ A–Z hoặc số 0–9.")
+                if item.b && !RegExMatch(item.b, "i)^[a-z][a-z0-9_-]{0,39}$")
+                    throw Error("Chọn tên vùng nhập chữ.")
+                if item.c && (!item.b || item.c != "enter")
+                    throw Error("Chỉ gửi Enter sau khi đã chọn vùng nhập chữ.")
+            case "wolfChat":
+                if !RegExMatch(item.a, "i)^[a-z][a-z0-9_-]{0,39}$")
+                    throw Error("Chọn vùng ô nhập chat.")
+                for file in [item.b, item.c]
+                    if !RegExMatch(file, "i)^[a-z0-9_-]+\.png$")
+                        throw Error("Chọn ảnh PNG cho cặp đôi và vai Sói.")
             case "log", "stop", "forever", "break":
             default: throw Error("Kiểu khối không hợp lệ.")
         }
@@ -148,9 +171,12 @@
         }
         if lane.Length
             threads[threads.Count + 1] := this.Thread(lane, rule, action, payload)
-        for number, thread in threads
+        order := []
+        for number, thread in threads {
             thread.stackId := "stack-" thread.stack[1].blocks[1].id
-        this.active[index] := {rule: rule, action: action, threads: threads, failed: false}
+            order.Push(number)
+        }
+        this.active[index] := {rule: rule, action: action, threads: threads, order: order, failed: false}
     }
 
     Thread(blocks, rule, action, payload) {
@@ -173,45 +199,53 @@
         this.rules.actions.live[name] := action
     }
 
-    Run(hwnd, client, cache) {
-        if !WinActive(hwnd) && !this.rules.macro.background
-            return false
-        for index, program in this.active.Clone() {
-            if !this.rules.actions.IsActive(program.rule.group) {
-                for id, session in program.threads
-                    this.Finish(index, session)
-                this.active.Delete(index)
-                continue
-            }
-            for id, session in program.threads.Clone() {
-                if A_TickCount < session.wake
-                    continue
-                try {
-                    if this.Advance(index, session, hwnd, client, cache)
-                        return true
-                } catch as err {
-                    this.Finish(index, session)
-                    program.failed := true
-                    this.rules.macro.message.Text := "Khối " session.rule.name " — " err.Message
-                }
-                if session.finished
-                    program.threads.Delete(id)
-            }
-            if !program.threads.Count {
-                this.active.Delete(index)
-                if !program.failed
-                    this.rules.completed[program.rule.name] := program.action.slot
-            }
+    RunSlice(index, hwnd, client, cache, allowInput) {
+        program := this.active[index]
+        if !this.rules.actions.IsActive(program.rule.group) {
+            for id, session in program.threads
+                this.Finish(index, session)
+            this.active.Delete(index)
+            return "failed"
         }
-        return false
+        if !this.rules.macro.background && !WinActive(hwnd)
+            return "waiting"
+        outcome := "waiting"
+        Loop program.order.Length {
+            id := program.order[1]
+            session := program.threads[id]
+            program.order.RemoveAt(1)
+            program.order.Push(id)
+            if A_TickCount < session.wake
+                continue
+            try outcome := this.Advance(index, session, hwnd, client, cache, allowInput)
+            catch as err {
+                this.rules.macro.ScanCheckpoint()
+                this.Finish(index, session)
+                program.failed := true
+                this.rules.macro.message.Text := "Khối " session.rule.name " — " err.Message
+                this.rules.ScanRule(session.rule, "error", err.Message)
+            }
+            if session.finished {
+                program.order.Pop()
+                program.threads.Delete(id)
+            }
+            break
+        }
+        if program.threads.Count
+            return outcome
+        this.active.Delete(index)
+        if !program.failed
+            this.rules.completed[program.rule.name] := program.action.slot
+        return program.failed ? "failed" : ""
     }
 
-    Advance(index, session, hwnd, client, cache) {
+    Advance(index, session, hwnd, client, cache, allowInput) {
         global studioBridge
-        Loop 32 {
+        Loop 12 {
+            this.rules.macro.ScanCheckpoint()
             if !session.stack.Length {
                 this.Finish(index, session)
-                return false
+                return ""
             }
             frame := session.stack[session.stack.Length]
             if frame.pc > frame.blocks.Length {
@@ -227,6 +261,9 @@
                 continue
             }
             node := frame.blocks[frame.pc]
+            if !allowInput && (node.kind = "key" || node.kind = "typeText" || node.kind = "wolfChat"
+                || (node.kind = "action" && session.rule.action != 2))
+                return "waiting"
             frame.pc += 1
             if IsSet(studioBridge) {
                 if session.HasOwnProp("activeBlock") && session.activeBlock != node.id
@@ -238,12 +275,12 @@
             switch node.kind {
                 case "wait", "waitSeconds":
                     session.wake := A_TickCount + Max(0, Min(60000, this.Number(node.a, session) * (node.kind = "wait" ? 1 : 1000)))
-                    return false
+                    return "waiting"
                 case "waitSignal", "untilExpr":
                     ready := node.kind = "waitSignal" ? this.rules.actions.live.Has(node.a) : this.Value(node.a, session)
                     if !ready {
                         frame.pc -= 1
-                        return false
+                        return "waiting"
                     }
                 case "emit": this.Emit(node.a)
                 case "set": this.variables[node.a] := this.Value(node.b, session)
@@ -256,7 +293,7 @@
                         session.stack.Push({blocks: node.children, pc: 1, remaining: count, breakable: true})
                 case "forever", "every", "while", "count", "each", "when", "onSignal":
                     if this.LoopBlock(node, frame, session)
-                        return false
+                        return session.wake > A_TickCount ? "waiting" : "yielded"
                 case "break":
                     Loop session.stack.Length {
                         loopIndex := session.stack.Length - A_Index + 1
@@ -290,7 +327,7 @@
                         if rule.action != 1 || !this.rules.PerformGesture(rule, now, node.a, this.Value(node.b, session),
                             node.a = "swipe" ? this.Value(node.c, session) : 0, hwnd, client)
                             throw Error("Tọa độ phải nằm trong vùng bấm mà luật đã xác nhận.")
-                        return true
+                        return "yielded"
                     }
                     if rule.action = 2 {
                         this.Emit(this.rules.RuleSignalName(rule), now)
@@ -298,20 +335,59 @@
                         payload := rule.action = 3 ? this.rules.ChatPayload(now) : ""
                         if payload != session.payload || !this.rules.PerformAction(rule, now, payload, hwnd, client)
                             throw Error("Hành động của luật hiện chưa thực hiện được.")
-                        return true
+                        return "yielded"
                     }
-                case "typeText":
+                case "wolfChat":
+                    if !this.SendWolfSeats(node, session, hwnd, client, cache) {
+                        frame.pc -= 1
+                        return "waiting"
+                    }
+                    this.rules.nextAction := A_TickCount + 650
+                    return "yielded"
+                case "typeText", "key":
                     macro := this.rules.macro
-                    if macro.background || !macro.manager.CheckBinding() || macro.manager.bound.hwnd != hwnd || !WinActive(hwnd)
-                        throw Error("Khối Nhập dữ liệu cần cửa sổ đã khóa ở phía trước.")
+                    acceptsBackground := node.kind = "key"
+                    if !macro.manager.CheckBinding() || macro.manager.bound.hwnd != hwnd
+                        || (!macro.background && !WinActive(hwnd)) || (macro.background && !acceptsBackground)
+                        throw Error(acceptsBackground ? "Không thể gửi phím đến cửa sổ đã khóa."
+                            : "Khối Nhập dữ liệu cần cửa sổ đã khóa ở phía trước.")
                     rule := session.rule
                     excluded := rule.exclude ? this.rules.completed.Get(rule.after, "") : ""
                     now := this.rules.Evaluate(rule, hwnd, client, cache, excluded)
-                    if !now || now.slot != session.action.slot || now.signal != session.action.signal || !WinActive(hwnd)
+                    if !now || now.slot != session.action.slot || now.signal != session.action.signal || A_TickCount >= now.deadline
+                        || (!macro.background && !WinActive(hwnd))
                         throw Error("Điều kiện nhập dữ liệu hoặc cửa sổ đích đã thay đổi.")
-                    SendText(this.expressions.Parse(node.a).value)
+                    macro.ScanCheckpoint()
+                    if !macro.CanSendMatchInput(hwnd) {
+                        frame.pc -= 1
+                        return "waiting"
+                    }
+                    if node.kind = "key" {
+                        if !macro.manager.CheckBinding() || macro.manager.bound.hwnd != hwnd || WinGetMinMax(hwnd) = -1
+                            throw Error("Cửa sổ đã khóa không còn nhận được phím.")
+                        if node.b {
+                            if !this.EnterCharacter(node, session, hwnd, client) {
+                                frame.pc -= 1
+                                return "waiting"
+                            }
+                            this.rules.nextAction := A_TickCount + 650
+                            return "yielded"
+                        }
+                        key := "{" StrLower(node.a) "}"
+                        if WinActive(hwnd)
+                            SendEvent(key)
+                        else if macro.background
+                            ControlSend(key, , macro.KeyTarget(hwnd))
+                        else
+                            throw Error("Cửa sổ đã khóa không còn ở phía trước.")
+                        macro.message.Text := "Đã gửi phím " StrUpper(node.a) " theo luật " rule.name "."
+                        this.rules.ScanRule(rule, "done", "Đã gửi phím " StrUpper(node.a))
+                    } else if WinActive(hwnd)
+                        SendText(this.expressions.Parse(node.a).value)
+                    else
+                        throw Error("Cửa sổ đã khóa không còn ở phía trước.")
                     this.rules.nextAction := A_TickCount + 650
-                    return true
+                    return "yielded"
                 case "log":
                     text := node.a
                     position := 1
@@ -323,10 +399,114 @@
                     this.rules.macro.message.Text := text
                 case "stop":
                     this.Finish(index, session)
-                    return false
+                    return ""
             }
         }
-        return false
+        return "yielded"
+    }
+
+    EnterCharacter(node, session, hwnd, client) {
+        macro := this.rules.macro
+        area := this.rules.ScreenArea(node.b, client)
+        if !area
+            throw Error("Thiếu vùng nhập chữ " node.b ".")
+        if !session.HasOwnProp("focusedInput") || session.focusedInput != node.id {
+            if !macro.ClickTarget(hwnd, area.x + area.w // 2, area.y + area.h // 2, true)
+                return false
+            session.focusedInput := node.id
+            session.wake := A_TickCount + 150
+            this.rules.nextAction := session.wake
+            return false
+        }
+        if WinActive(hwnd) {
+            SendText(node.a)
+            if node.c = "enter"
+                SendEvent("{Enter}")
+        } else if macro.background {
+            target := macro.KeyTarget(hwnd)
+            ControlSendText(node.a, , target)
+            if node.c = "enter"
+                ControlSend("{Enter}", , target)
+        } else
+            throw Error("Cửa sổ đã khóa không còn ở phía trước.")
+        session.DeleteProp("focusedInput")
+        macro.message.Text := "Đã nhập " node.a " vào " node.b "."
+        this.rules.ScanRule(session.rule, "done", macro.message.Text)
+        return true
+    }
+
+    WolfChatSeats(node, hwnd, client, cache) {
+        own := this.rules.SelfSeat(hwnd, client, cache)
+        if !own
+            return []
+        ownWolf := this.rules.SeatHasImage(node.c, own, hwnd, client, cache)
+        otherWolves := []
+        Loop 16 {
+            seat := A_Index
+            if seat = own
+                continue
+            if !ownWolf && !this.rules.SeatHasImage(node.b, seat, hwnd, client, cache)
+                continue
+            if !this.rules.SeatHasImage(node.c, seat, hwnd, client, cache)
+                continue
+            if !ownWolf || this.rules.SeatHasImage(node.b, seat, hwnd, client, cache)
+                return [seat]
+            otherWolves.Push(seat)
+        }
+        if !otherWolves.Length
+            return []
+        otherWolves.InsertAt(1, own)
+        return otherWolves
+    }
+
+    SendWolfSeats(node, session, hwnd, client, cache) {
+        macro := this.rules.macro
+        if this.rules.actions.clock.phase != "Discussion"
+            throw Error("Đã hết pha thảo luận.")
+        if !macro.manager.CheckBinding() || macro.manager.bound.hwnd != hwnd
+            || (!macro.background && !WinActive(hwnd))
+            throw Error("Không thể gửi số ô đến cửa sổ đã khóa.")
+        area := this.rules.ScreenArea(node.a, client)
+        if !area
+            throw Error("Thiếu vùng ô nhập chat " node.a ".")
+        if !session.HasOwnProp("wolfChat") {
+            seats := this.WolfChatSeats(node, hwnd, client, cache)
+            if !seats.Length {
+                session.wake := A_TickCount + Max(250, macro.interval)
+                return false
+            }
+            session.wolfChat := {seats: seats, index: 1, focused: false}
+        }
+        if !macro.CanSendMatchInput(hwnd)
+            return false
+        chat := session.wolfChat
+        if !chat.focused {
+            if !macro.ClickTarget(hwnd, area.x + area.w // 2, area.y + area.h // 2, true)
+                return false
+            chat.focused := true
+            session.wake := A_TickCount + 150
+            return false
+        }
+        seat := chat.seats[chat.index]
+        if WinActive(hwnd) {
+            SendText(String(seat))
+            SendEvent("{Enter}")
+        } else if macro.background {
+            target := macro.KeyTarget(hwnd)
+            ControlSendText(String(seat), , target)
+            ControlSend("{Enter}", , target)
+        } else
+            return false
+        this.rules.ScanRule(session.rule, "done", "Đã gửi ô " seat " vào chat")
+        chat.index += 1
+        if chat.index <= chat.seats.Length {
+            chat.focused := false
+            session.wake := A_TickCount + 300
+            this.rules.nextAction := session.wake
+            return false
+        }
+        session.DeleteProp("wolfChat")
+        return true
     }
 
     Finish(index, session) {

@@ -14,3 +14,10 @@ Chạy tuần tự trong desktop tương tác. Các ca chạy thường cần c�
 Kết quả PASS, FAIL và BLOCKED xuất ra terminal. Lượt có lỗi trả mã thoát 1. Dòng Artifacts cho biết thư mục lưu hồ sơ, ảnh mẫu và trace.jsonl theo từng ca, chứa thời gian tương đối, thao tác thật của fixture, yêu cầu điều khiển và sự kiện pipe nhận được. Báo cáo của ca đóng đột ngột có thêm result.json.
 
 Bộ này kiểm tra đường lưu/nạp hồ sơ, điều khiển và nhận sự kiện dùng chung với WPF. Các nút và cách trình bày của giao diện WPF vẫn cần bài kiểm thử trực tiếp ở Bước 4. Hình dùng trong các ca là mẫu vẽ tổng hợp. Độ chính xác trên ảnh chụp game thực tế cần được xác nhận riêng.
+
+Các ca ASSET dùng bản sao hồ sơ Wolvesville.Studio.json và PNG trong Resources, dựng thành màn hình giả lập tại tọa độ gốc. Chúng chạy riêng vì phụ thuộc vào hồ sơ cục bộ hiện có.
+
+    dotnet run --project tests/DesktopBaseline --no-build -- --asset-fixtures-only
+    dotnet run --project tests/DesktopBaseline --no-build -- ASSET
+
+Hai ca ASSET-END kiểm tra cả trường hợp có và thiếu ảnh tiêu đề kết quả. ASSET-WOLF và ASSET-COUPLE kiểm tra dòng chat thực nhận sau Enter. ASSET-ROLE-CARD kiểm tra tín hiệu thẻ vai xuất hiện trước đồng hồ trận và nhóm Sói khi thẻ đã đóng. ASSET-VOTE đặt icon sói ở hai ô, với mẫu vote hợp lệ chỉ ở ô thứ ba. ASSET-VOTE-HAND đặt mẫu other_vote.png ở ô thứ hai.

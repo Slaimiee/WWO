@@ -19,6 +19,8 @@ internal static class Program
         }
         if (args is ["--fixtures-only"])
             return CheckFixtures();
+        if (args is ["--asset-fixtures-only"])
+            return CheckAssetFixtures();
         if (args is ["--crash-host", var profile])
         {
             RunCrashHost(profile).GetAwaiter().GetResult();
@@ -33,7 +35,8 @@ internal static class Program
     }
 
     private sealed record TestCase(string Id, string Initial, Func<Session, Task> Check,
-        bool Gate = false, bool HoldStart = false, bool Background = false, int Scale = 100);
+        bool Gate = false, bool HoldStart = false, bool Background = false, int Scale = 100,
+        bool Assets = false, bool Heading = false, bool HoldContinue = false, bool GateContinue = false);
 
     private static TestCase[] Cases() =>
     [
@@ -49,6 +52,12 @@ internal static class Program
             await t.Set("OK");
             await t.Clicks("OK", "Start");
         }),
+        new("LP-02-manual", "Continue", async t =>
+        {
+            await t.Clicks("Continue");
+            await t.Set("Start");
+            await t.Clicks("Start");
+        }, HoldContinue: true),
         new("LP-03", "Start", async t =>
         {
             await t.Clicks("Start");
@@ -68,6 +77,15 @@ internal static class Program
             await Session.Wait(() => t.Log.Events.Any(item => item.Type == "EVENT_TX_UPDATE"
                 && item.Key == "Start-ready" && item.State == "active"), "Start-ready active");
         }, Gate: true),
+        new("TX-02-after", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Phase("Discussion");
+            await t.Set("Continue");
+            await t.NoClicks(850);
+            await t.Set("gate=1");
+            await t.Clicks("Continue", "Play again", "OK");
+        }, GateContinue: true),
         new("GAME-01", "Start", async t =>
         {
             await t.Clicks("Start", "discussion-target");
@@ -101,12 +119,55 @@ internal static class Program
         new("CAP-01-scaled", "Custom", async t => await t.Clicks("Custom", "Create", "Start"), Scale: 75),
         new("CAP-01-covered", "Custom", async t => await t.Clicks("Custom", "Create", "Start"), Background: true),
         new("CAP-01-scaled-covered", "Custom", async t => await t.Clicks("Custom", "Create", "Start"),
-            Background: true, Scale: 75)
+            Background: true, Scale: 75),
+        new("ASSET-END-fallback", "Continue", CheckEndAssets, Assets: true),
+        new("ASSET-END-heading", "Continue", CheckEndAssets, Assets: true, Heading: true),
+        new("ASSET-WOLF", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Signal("Sói");
+            await t.Chat("1", "2");
+        }, Assets: true),
+        new("ASSET-ROLE-CARD", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Set("Role card");
+            await t.Signal("Thẻ vai Sói");
+            await t.Set("Couple discussion");
+            await t.Signal("In Game");
+            await t.Group("Sói");
+        }, Assets: true, HoldStart: true),
+        new("ASSET-COUPLE", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Set("Couple discussion");
+            await t.Chat("2");
+        }, Assets: true, HoldStart: true),
+        new("ASSET-VOTE", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Set("Voting");
+            await t.Clicks("slot3");
+        }, Assets: true, HoldStart: true),
+        new("ASSET-VOTE-HAND", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Set("Voting hand");
+            await t.Clicks("slot2");
+        }, Assets: true, HoldStart: true)
     ];
+
+    private static async Task CheckEndAssets(Session test)
+    {
+        await test.Clicks("Continue");
+        await test.Signal("End Game");
+        await test.Clicks("Play again", "OK");
+    }
 
     private static async Task<int> Run(string? selected)
     {
-        var cases = Cases().Where(c => selected is null || c.Id == selected || c.Id.StartsWith(selected + "-")).ToArray();
+        var cases = Cases().Where(c => selected is null ? !c.Assets
+            : c.Id == selected || c.Id.StartsWith(selected + "-", StringComparison.Ordinal)).ToArray();
         var checkCrash = selected is null or "PIPE-01" or "PIPE-01-crash";
         if (cases.Length == 0 && !checkCrash)
         {
@@ -213,6 +274,11 @@ internal static class Program
 
     private static void CreateProfile(string profile, TestCase test)
     {
+        if (test.Assets)
+        {
+            AssetScene.CopyProfile(profile);
+            return;
+        }
         var resources = Directory.CreateDirectory(Path.Combine(profile, "Resources")).FullName;
         Fixture.WriteSamples(resources);
         var regions = new Dictionary<string, object>();
@@ -233,7 +299,8 @@ internal static class Program
         {
             label, file = Fixture.ResourceName(label), stage = i < 3 ? 1 : i == 3 ? 2 : 3,
             source = 1, group = test.Gate && i == 3 ? "Start-child" : "", wait = 0,
-            region = "button", pattern = "", receive = test.Gate && i == 3 ? "Start-ready" : ""
+            region = "button", pattern = "", receive = test.Gate && i == 3 ? "Start-ready"
+                : test.GateContinue && i == 4 ? "End-ready" : ""
         });
         object Group(string name, string parent, params string[] receives) => new
         {
@@ -262,7 +329,8 @@ internal static class Program
             scan = new { interval = 200, tolerance = 8, phaseRegion = "phase", timeRegion = "", background = test.Background ? 1 : 0 },
             regions, setup,
             groups = new[] { Group("Start-parent", "", "Start-ready"), Group("Start-child", "Start-parent"), Group("Wolf", "", "Wolf-role") },
-            transmits = new[] { Transmit("Start-ready", "gate", "READY"), Transmit("Wolf-role", "role", "WOLF") },
+            transmits = new[] { Transmit("Start-ready", "gate", "READY"), Transmit("End-ready", "gate", "READY"),
+                Transmit("Wolf-role", "role", "WOLF") },
             rules
         };
         File.WriteAllText(Path.Combine(profile, "Wolvesville.Studio.json"),
@@ -272,7 +340,7 @@ internal static class Program
     private static int CheckFixtures()
     {
         var root = Path.Combine(Path.GetTempPath(), "WolvesvilleBaseline", Guid.NewGuid().ToString("N"));
-        foreach (var test in Cases())
+        foreach (var test in Cases().Where(c => !c.Assets))
         {
             var profile = Path.Combine(root, test.Id);
             CreateProfile(profile, test);
@@ -287,7 +355,19 @@ internal static class Program
             var scenario = envelope["scenario"]!.AsObject();
             ScenarioPrograms.ToStorage(ScenarioPrograms.ToRuntime(scenario));
         }
-        Console.WriteLine($"Generated and parsed {Cases().Length} fixture profiles: {root}");
+        Console.WriteLine($"Generated and parsed {Cases().Count(c => !c.Assets)} fixture profiles: {root}");
+        return 0;
+    }
+
+    private static int CheckAssetFixtures()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "WolvesvilleBaseline", Guid.NewGuid().ToString("N"));
+        AssetScene.CopyProfile(root);
+        using var scene = new AssetScene(root, true);
+        string[] screens = ["Start", "Discussion", "Couple discussion", "Voting", "Voting hand", "Role card", "Continue", "Play again", "OK"];
+        foreach (var screen in screens)
+            scene.SaveFrame(root, screen);
+        Console.WriteLine($"Rendered {screens.Length} frames from the isolated profile ({scene.Size.Width}×{scene.Size.Height}): {root}");
         return 0;
     }
 
@@ -329,9 +409,11 @@ internal static class Program
         private PipeServerManager? worker;
         private bool stopped;
         private readonly ConcurrentQueue<string> clicks = new();
+        private readonly ConcurrentQueue<string> chat = new();
         private readonly ConcurrentQueue<string> settings = new();
         private readonly TaskCompletionSource<string> hwnd = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int observedClicks;
+        private int observedChat;
         internal TraceLog Log => log;
         internal int WorkerPid => EngineProcess(worker!).Id;
 
@@ -343,6 +425,11 @@ internal static class Program
             var title = $"Wolvesville Baseline {Guid.NewGuid():N}";
             var launch = LaunchSelf("--fixture", title, test.Initial, test.Scale.ToString(),
                 test.HoldStart ? "1" : "0", "0");
+            if (test.Assets)
+            {
+                launch.ArgumentList.Add(profile);
+                launch.ArgumentList.Add(test.Heading ? "1" : "0");
+            }
             launch.RedirectStandardInput = true;
             launch.RedirectStandardOutput = true;
             fixture = Process.Start(launch) ?? throw new IOException("Fixture did not start.");
@@ -365,6 +452,8 @@ internal static class Program
                 throw new InvalidOperationException("Studio did not confirm the fixture binding; no macro was started.");
             if (test.Background)
                 await Set("cover");
+            if (test.HoldContinue)
+                await Set("hold-continue");
             worker.GrantForeground();
             await Control("start");
         }
@@ -382,6 +471,7 @@ internal static class Program
                 case "ready": hwnd.TrySetResult(value); break;
                 case "set": settings.Enqueue(value); break;
                 case "click": clicks.Enqueue(value); break;
+                case "chat" when !value.Equals("M", StringComparison.OrdinalIgnoreCase): chat.Enqueue(value); break;
             }
         }
 
@@ -416,6 +506,24 @@ internal static class Program
             await Task.Delay(milliseconds);
             if (clicks.Count != observedClicks)
                 throw new InvalidOperationException($"Unexpected click: {clicks.ToArray()[observedClicks]}.");
+        }
+
+        internal Task Signal(string name) => Wait(() => log.Events.Any(item => item.Type == "EVENT_TX_UPDATE"
+            && item.Key == name && item.State == "active"), $"{name} active");
+
+        internal Task Group(string name) => Wait(() => log.Events.LastOrDefault(item => item.Type == "EVENT_GROUP_UPDATE"
+            && item.Key == name)?.State == "active", $"group {name} active");
+
+        internal async Task Chat(params string[] expected)
+        {
+            foreach (var message in expected)
+            {
+                var index = observedChat++;
+                await Wait(() => chat.Count > index, $"chat line {message}");
+                var actual = chat.ToArray()[index];
+                if (actual != message)
+                    throw new InvalidOperationException($"Chat line {index + 1}: expected {message}; got {actual}.");
+            }
         }
 
         internal async Task Phase(string phase)
