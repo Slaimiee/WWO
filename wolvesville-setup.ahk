@@ -417,8 +417,12 @@
                 ; Result buttons scale with the client. Keep the priority scan bounded.
                 area.calibrated := true
             }
-            return area.w > 0 && area.h > 0
-                ? this.macro.Find(hwnd, area, IsSet(samples) ? samples : this.templates[index], cache) : 0
+            if area.w <= 0 || area.h <= 0
+                return 0
+            variants := IsSet(samples) ? samples : this.templates[index]
+            if found := this.macro.Find(hwnd, area, variants, cache)
+                return found
+            return step.region ? this.macro.FindResizedButton(hwnd, area, variants, cache) : 0
         }
         if step.source = 3 {
             match := this.macro.rules.actions.tx.Matches({source:3, region:step.region, value:step.pattern}, hwnd, client, cache)

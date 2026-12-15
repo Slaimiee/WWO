@@ -646,14 +646,22 @@ class WolvesvilleMacro {
                         return
                     }
                 } else {
-                    this.rules.actions.tx.Sample(hwnd, client, cache, 0, 0, false, this.setup.ScanSignals(this.step, false))
+                    ; Retain match receivers during a blank timer frame and add only needed recovery receivers.
+                    recoveryScope := this.setup.MatchSignals()
+                    for name in this.setup.ScanSignals(this.step, false)
+                        recoveryScope[name] := true
+                    this.rules.RefreshSignals(hwnd, client, cache, recoveryScope, true)
                     if this.TryRecoverLobby(hwnd, area, client, cache)
                         return
                     result := this.setup.FindReadyStep(this.step, false, hwnd, area, client, cache)
                     if !result && (this.TryRecoverFlow(hwnd, area, client, cache))
                         return
-                    if !result
-                        this.rules.RefreshSignals(hwnd, client, cache, 0, true)
+                    if !result {
+                        this.scanStage := "Trong trận · chờ đọc lại đồng hồ"
+                        this.message.Text := "Đang chờ OCR đọc lại pha. Các thao tác trong trận tạm chờ."
+                        this.match := 0
+                        return
+                    }
                 }
             }
             if result && this.steps[result.index].stage = 3
@@ -1003,7 +1011,7 @@ class WolvesvilleMacro {
         seen := Map()
         attempt := 0
         ; Try the calibrated size for all variants before trying object size changes.
-        ratios := area.HasOwnProp("calibrated") && area.calibrated
+        ratios := area.HasOwnProp("exactScale") ? [1] : area.HasOwnProp("calibrated") && area.calibrated
             ? [1, 0.95, 1.05] : [1, 0.95, 1.05, 0.9, 1.1, 0.8, 1.2]
         for ratio in ratios {
             for sample in templates {
@@ -1078,6 +1086,37 @@ class WolvesvilleMacro {
 
     ImagePosition(match, client) => match
         ? {x: client.x + match.x, y: client.y + match.y, w: match.w, h: match.h, label: match.label} : 0
+
+    FindResizedButton(hwnd, area, variants, cache) {
+        if Abs(area.sx - 1) < 0.03 && Abs(area.sy - 1) < 0.03
+            return 0
+        if !variants.HasOwnProp("resizeButtons")
+            variants.resizeButtons := Map()
+        key := area.sx "|" area.sy
+        if !variants.resizeButtons.Has(key) {
+            if variants.resizeButtons.Count >= 4
+                variants.resizeButtons.Clear()
+            stable := []
+            for sample in variants {
+                if sample.bitmap.HasOwnProp("masked")
+                    continue
+                width := Max(1, Round(sample.bitmap.w * area.sx))
+                height := Max(1, Round(sample.bitmap.h * area.sy))
+                if width > area.w || height > area.h
+                    continue
+                bitmap := this.ScaledSample(sample, width, height)
+                if candidate := bitmap.StableButton(ObjBindMethod(this, "ScanCheckpoint"))
+                    stable.Push({bitmap: candidate, label: sample.label})
+            }
+            variants.resizeButtons[key] := stable
+        }
+        stable := variants.resizeButtons[key]
+        if !stable.Length
+            return 0
+        ; These templates were already resized to client pixels.
+        bounds := {x: area.x, y: area.y, w: area.w, h: area.h, exactScale: true, sx: 1, sy: 1}
+        return this.Find(hwnd, bounds, stable, cache)
+    }
 
     ScaledSample(sample, w, h) {
         original := sample.bitmap
@@ -1709,6 +1748,8 @@ class ScreenBitmap {
         if right < left || bottom < top
             return 0
         pixels := this.Pixels(), reference := sample.Pixels()
+        if sample.HasOwnProp("resizeForeground")
+            return this.FindStableButton(sample, pixels, left, top, right, bottom, tolerance, checkpoint)
         masked := sample.HasOwnProp("masked")
         anchors := sample.MatchAnchors()
         if !anchors.Length
@@ -1845,6 +1886,96 @@ class ScreenBitmap {
                 return this.uniformAreas[key] := -1
         }
         return this.uniformAreas[key] := this.ColorAt(x, y)
+    }
+
+    StableButton(checkpoint) {
+        if this.w < 12 || this.h < 8
+            return 0
+        pixels := this.Pixels()
+        background := NumGet(pixels, 0, "UInt")
+        stride := this.w * 4
+        foreground := []
+        backdrop := []
+        Loop this.h - 2 {
+            checkpoint.Call()
+            y := A_Index
+            Loop this.w - 2 {
+                x := A_Index
+                offset := y * stride + x * 4
+                color := NumGet(pixels, offset, "UInt")
+                if !ScreenBitmap.ColorsMatch(color, background, 58) {
+                    foreground.Push([x, y, color])
+                    continue
+                }
+                if !ScreenBitmap.ColorsMatch(color, NumGet(pixels, offset - 4, "UInt"), 14)
+                    || !ScreenBitmap.ColorsMatch(color, NumGet(pixels, offset + 4, "UInt"), 14)
+                    || !ScreenBitmap.ColorsMatch(color, NumGet(pixels, offset - stride, "UInt"), 14)
+                    || !ScreenBitmap.ColorsMatch(color, NumGet(pixels, offset + stride, "UInt"), 14)
+                    continue
+                if Mod(x, 7) = 1 && Mod(y, 5) = 1
+                    backdrop.Push([x, y, color])
+            }
+        }
+        ; A resized solid area cannot safely stand in for the button label.
+        if foreground.Length < 16 || backdrop.Length < 16
+            return 0
+        copy := ScreenBitmap.Copy(this.w, this.h, 0, 0, this.handle)
+        copy.masked := true
+        copy.resizeForeground := []
+        stride := Max(1, foreground.Length // 80)
+        Loop Ceil(foreground.Length / stride)
+            copy.resizeForeground.Push(foreground[1 + (A_Index - 1) * stride])
+        copy.resizeBackdrop := backdrop
+        copy.resizeColor := background
+        return copy
+    }
+
+    FindStableButton(sample, pixels, left, top, right, bottom, tolerance, checkpoint) {
+        if this.UniformArea(left, top, right - left + sample.w, bottom - top + sample.h) >= 0
+            return 0
+        stride := this.w * 4
+        backdrop := sample.resizeBackdrop
+        foreground := sample.resizeForeground
+        colorTolerance := Max(tolerance, 24)
+        inkTolerance := Max(tolerance, 62)
+        Loop bottom - top + 1 {
+            if checkpoint
+                checkpoint.Call()
+            row := top + A_Index - 1
+            Loop right - left + 1 {
+                col := left + A_Index - 1
+                offset := row * stride + col * 4
+                misses := 0
+                for pixel in foreground {
+                    pos := offset + pixel[2] * stride + pixel[1] * 4
+                    if this.ButtonInk(pixels, pos, pixel[3], sample.resizeColor, inkTolerance)
+                        || this.ButtonInk(pixels, pos - 4, pixel[3], sample.resizeColor, inkTolerance)
+                        || this.ButtonInk(pixels, pos + 4, pixel[3], sample.resizeColor, inkTolerance)
+                        || this.ButtonInk(pixels, pos - stride, pixel[3], sample.resizeColor, inkTolerance)
+                        || this.ButtonInk(pixels, pos + stride, pixel[3], sample.resizeColor, inkTolerance)
+                        continue
+                    misses += 1
+                    if misses * 5 > foreground.Length
+                        continue 2
+                }
+                misses := 0
+                for pixel in backdrop {
+                    pos := offset + pixel[2] * stride + pixel[1] * 4
+                    if !ScreenBitmap.ColorsMatch(NumGet(pixels, pos, "UInt"), pixel[3], colorTolerance) {
+                        misses += 1
+                        if misses * 40 > backdrop.Length
+                            continue 2
+                    }
+                }
+                return {x: col, y: row}
+            }
+        }
+        return 0
+    }
+
+    ButtonInk(pixels, offset, ink, background, tolerance) {
+        color := NumGet(pixels, offset, "UInt")
+        return !ScreenBitmap.ColorsMatch(color, background, 48) && ScreenBitmap.ColorsMatch(color, ink, tolerance)
     }
 
     SmallPalette(x, y, w, h, checkpoint) {

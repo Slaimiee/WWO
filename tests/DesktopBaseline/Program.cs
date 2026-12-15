@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Pipes;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using WolvesvilleStudio;
@@ -86,6 +87,41 @@ internal static class Program
             await t.Set("gate=1");
             await t.Clicks("Continue", "Play again", "OK");
         }, GateContinue: true),
+        new("TX-03-modes", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Set("gate=1");
+            await t.SignalState("Lamp", "active");
+            await t.SignalState("Latch", "active");
+            await t.SignalState("Pulse", "active");
+            await t.Group("All");
+            await t.Group("Either");
+            await t.Set("gate=0");
+            await t.SignalState("Lamp", "inactive");
+            await t.SignalState("Pulse", "inactive");
+            await t.Group("Either");
+            await t.Set("gate=1");
+            await t.SignalState("Lamp", "active");
+            await t.Set("stop-gate=1");
+            await t.SignalState("Latch", "inactive");
+            await t.Set("Continue");
+            await t.Clicks("Continue", "Play again", "OK", "Start");
+            await t.Set("stop-gate=0");
+            await t.SignalState("Pulse", "active");
+            await t.SignalState("Latch", "active");
+        }),
+        new("TX-04-timer", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.SignalState("Timer text", "active", "27");
+            await t.Set("seconds=12");
+            await t.SignalState("Timer text", "active", "12");
+            await t.Set("Missing timer");
+            await t.SignalState("Timer text", "inactive");
+            await t.Set("Voting");
+            await t.SignalState("Timer text", "active", "Voting 12");
+            await t.NoClicks(500);
+        }),
         new("GAME-01", "Start", async t =>
         {
             await t.Clicks("Start", "discussion-target");
@@ -120,6 +156,12 @@ internal static class Program
         new("CAP-01-covered", "Custom", async t => await t.Clicks("Custom", "Create", "Start"), Background: true),
         new("CAP-01-scaled-covered", "Custom", async t => await t.Clicks("Custom", "Create", "Start"),
             Background: true, Scale: 75),
+        new("CAP-02-plain", "Plain custom", async t =>
+        {
+            await t.NoClicks(2000);
+            await t.Set("Custom");
+            await t.Clicks("Custom", "Create", "Start");
+        }, Background: true, Scale: 75),
         new("ASSET-END-fallback", "Continue", CheckEndAssets, Assets: true),
         new("ASSET-END-heading", "Continue", CheckEndAssets, Assets: true, Heading: true),
         new("ASSET-WOLF", "Start", async t =>
@@ -166,6 +208,8 @@ internal static class Program
 
     private static async Task<int> Run(string? selected)
     {
+        if (selected == "PIPE-02-watchdog")
+            return await CheckWatchdog() ? 0 : 1;
         var cases = Cases().Where(c => selected is null ? !c.Assets
             : c.Id == selected || c.Id.StartsWith(selected + "-", StringComparison.Ordinal)).ToArray();
         var checkCrash = selected is null or "PIPE-01" or "PIPE-01-crash";
@@ -209,6 +253,62 @@ internal static class Program
         if (checkCrash && !launchBlocked && !await CheckHostCrash(Path.Combine(root, "PIPE-01-crash")))
             failed++;
         return failed == 0 ? 0 : 1;
+    }
+
+    private static async Task<bool> CheckWatchdog()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk")))
+            directory = directory.Parent;
+        if (directory is null)
+            throw new DirectoryNotFoundException("Wolvesville runtime not found.");
+        var executable = Environment.GetEnvironmentVariable("WOLVESVILLE_AHK")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AutoHotkey", "v2", "AutoHotkey64.exe");
+        var session = Guid.NewGuid().ToString("N");
+        var pipeName = $"WolvesvilleStudio-{session}";
+        using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var launch = new ProcessStartInfo(executable) { WorkingDirectory = directory.FullName };
+        launch.ArgumentList.Add("/ErrorStdOut");
+        launch.ArgumentList.Add(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk"));
+        launch.ArgumentList.Add(pipeName);
+        launch.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        launch.Environment["WOLVESVILLE_STUDIO_JSON"] = "1";
+        launch.Environment["WOLVESVILLE_RESOURCES"] = Path.GetTempPath();
+        using var worker = Process.Start(launch) ?? throw new IOException("AutoHotkey did not start.");
+        try
+        {
+            using var connect = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await server.WaitForConnectionAsync(connect.Token);
+            using var reader = new StreamReader(server, leaveOpen: true);
+            using var writer = new StreamWriter(server, new System.Text.UTF8Encoding(false), leaveOpen: true) { NewLine = "\n", AutoFlush = true };
+            using var hello = JsonDocument.Parse((await reader.ReadLineAsync(connect.Token))!);
+            if (hello.RootElement.GetProperty("body").GetProperty("pid").GetInt32() != worker.Id)
+                throw new IOException("Wrong watchdog worker PID.");
+            await writer.WriteLineAsync(JsonSerializer.Serialize(new { v = 1, type = "READY", sessionId = session,
+                id = Guid.NewGuid().ToString("N"), body = new { heartbeatMs = 1000, watchdogMs = 5000 } }));
+            using var ready = JsonDocument.Parse((await reader.ReadLineAsync(connect.Token))!);
+            using var ping = JsonDocument.Parse((await reader.ReadLineAsync(connect.Token))!);
+            if (ready.RootElement.GetProperty("type").GetString() != "ACK"
+                || ping.RootElement.GetProperty("type").GetString() != "HEARTBEAT")
+                throw new IOException("Watchdog probe did not establish a live session.");
+            var elapsed = Stopwatch.StartNew();
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+            await worker.WaitForExitAsync(wait.Token);
+            Console.WriteLine($"PASS PIPE-02-watchdog: worker exited after {elapsed.ElapsedMilliseconds} ms without heartbeat acknowledgement.");
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            Console.WriteLine("FAIL PIPE-02-watchdog: worker remained alive after the live host stopped replying.");
+            return false;
+        }
+        finally
+        {
+            if (!worker.HasExited)
+                worker.Kill();
+            await worker.WaitForExitAsync();
+        }
     }
 
     private static ProcessStartInfo LaunchSelf(params string[] args)
@@ -286,6 +386,7 @@ internal static class Program
             clientW = Fixture.ReferenceSize.Width, clientH = Fixture.ReferenceSize.Height };
         Add("button", Rectangle.Inflate(Fixture.Primary, 12, 12));
         Add("gate", Fixture.Gate);
+        Add("stop-gate", Fixture.StopGate);
         Add("role", Fixture.Role);
         Add("phase", Fixture.Phase);
         Add("discussion-target", Fixture.KeyTarget);
@@ -306,9 +407,9 @@ internal static class Program
         {
             name, enabled = 1, parent, receives, receiveMode = receives.Length == 0 ? 3 : 2
         };
-        object Transmit(string name, string region, string text) => new
+        object Transmit(string name, string region, string text, int mode = 1, string stop = "") => new
         {
-            name, owner = "", source = 1, region, value = Fixture.ResourceName(text), mode = 1, stop = ""
+            name, owner = "", source = 1, region, value = Fixture.ResourceName(text), mode, stop
         };
         object Condition(int kind, string region, string value) => new { kind, region, value, enabled = 1, gate = "" };
         object Rule(string name, string target, string group, params object[] conditions) => new
@@ -323,14 +424,28 @@ internal static class Program
             rules.Add(Rule("Vote highest", "auto", "", Condition(6, "", "Voting"), Condition(8, "vote*", "Voting")));
         if (test.Id == "GAME-02-hand")
             rules.Add(Rule("Vote highest hand", "auto", "", Condition(6, "", "Voting"), Condition(8, "hand*", "hand")));
+        var groups = new List<object> { Group("Start-parent", "", "Start-ready"), Group("Start-child", "Start-parent"),
+            Group("Wolf", "", "Wolf-role") };
+        var transmits = new List<object> { Transmit("Start-ready", "gate", "READY"), Transmit("End-ready", "gate", "READY"),
+            Transmit("Wolf-role", "role", "WOLF") };
+        if (test.Id == "TX-03-modes")
+        {
+            groups.Add(Group("All", "", "Lamp", "Latch"));
+            groups.Add(new { name = "Either", enabled = 1, parent = "", receives = new[] { "Lamp", "Latch" }, receiveMode = 1 });
+            transmits.Add(Transmit("Lamp", "gate", "READY"));
+            transmits.Add(Transmit("Latch", "gate", "READY", 2, "Release"));
+            transmits.Add(Transmit("Pulse", "gate", "READY", 3));
+            transmits.Add(Transmit("Release", "stop-gate", "READY"));
+        }
+        if (test.Id == "TX-04-timer")
+            transmits.Add(new { name = "Timer text", owner = "", source = 2, region = "phase", value = @"i)^\s*(Discussion|Voting)\s+\d+\s*s\s*$",
+                mode = 1, stop = "" });
         var scenario = new
         {
             format = "studio-compat-2",
             scan = new { interval = 200, tolerance = 8, phaseRegion = "phase", timeRegion = "", background = test.Background ? 1 : 0 },
             regions, setup,
-            groups = new[] { Group("Start-parent", "", "Start-ready"), Group("Start-child", "Start-parent"), Group("Wolf", "", "Wolf-role") },
-            transmits = new[] { Transmit("Start-ready", "gate", "READY"), Transmit("End-ready", "gate", "READY"),
-                Transmit("Wolf-role", "role", "WOLF") },
+            groups, transmits,
             rules
         };
         File.WriteAllText(Path.Combine(profile, "Wolvesville.Studio.json"),
@@ -430,6 +545,8 @@ internal static class Program
                 launch.ArgumentList.Add(profile);
                 launch.ArgumentList.Add(test.Heading ? "1" : "0");
             }
+            else
+                launch.ArgumentList.Add(profile);
             launch.RedirectStandardInput = true;
             launch.RedirectStandardOutput = true;
             fixture = Process.Start(launch) ?? throw new IOException("Fixture did not start.");
@@ -510,6 +627,12 @@ internal static class Program
 
         internal Task Signal(string name) => Wait(() => log.Events.Any(item => item.Type == "EVENT_TX_UPDATE"
             && item.Key == name && item.State == "active"), $"{name} active");
+
+        internal Task SignalState(string name, string state, string? contains = null) => Wait(() =>
+        {
+            var signal = log.Events.LastOrDefault(item => item.Type == "EVENT_TX_UPDATE" && item.Key == name);
+            return signal?.State == state && (contains is null || signal.Detail?.Contains(contains, StringComparison.Ordinal) == true);
+        }, $"signal {name} {state} {contains}");
 
         internal Task Group(string name) => Wait(() => log.Events.LastOrDefault(item => item.Type == "EVENT_GROUP_UPDATE"
             && item.Key == name)?.State == "active", $"group {name} active");

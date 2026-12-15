@@ -8,6 +8,7 @@ internal sealed class Fixture : Form
     internal static readonly Size ReferenceSize = new(720, 500);
     internal static readonly Rectangle Primary = new(240, 110, 240, 55);
     internal static readonly Rectangle Gate = new(18, 16, 100, 36);
+    internal static readonly Rectangle StopGate = new(550, 16, 100, 36);
     internal static readonly Rectangle Role = new(18, 66, 110, 38);
     internal static readonly Rectangle Phase = new(200, 18, 320, 64);
     internal static readonly Rectangle KeyTarget = new(20, 370, 130, 45);
@@ -24,6 +25,8 @@ internal sealed class Fixture : Form
     private readonly int sizePercent;
     private readonly bool holdStart;
     private bool holdContinue;
+    private bool stopGate;
+    private int seconds = 27;
     private readonly AssetScene? assetScene;
     private string chat = "";
     private Form? cover;
@@ -63,6 +66,16 @@ internal sealed class Fixture : Form
         form.Shown += (_, _) =>
         {
             form.Update();
+            if (args.Length == 6)
+            {
+                using var preview = new Bitmap(form.ClientSize.Width, form.ClientSize.Height);
+                using (var graphics = Graphics.FromImage(preview))
+                {
+                    graphics.Clear(form.BackColor);
+                    form.OnPaint(new PaintEventArgs(graphics, form.ClientRectangle));
+                }
+                preview.Save(Path.Combine(args[5], "fixture-initial.png"), ImageFormat.Png);
+            }
             form.Report("ready", form.Handle.ToInt64().ToString());
             _ = Task.Run(form.ReadCommands);
         };
@@ -84,6 +97,10 @@ internal sealed class Fixture : Form
                 }
                 else if (command.StartsWith("gate=", StringComparison.Ordinal))
                     gate = command == "gate=1";
+                else if (command.StartsWith("stop-gate=", StringComparison.Ordinal))
+                    stopGate = command == "stop-gate=1";
+                else if (command.StartsWith("seconds=", StringComparison.Ordinal))
+                    seconds = int.Parse(command.AsSpan(8));
                 else if (command == "hold-continue")
                     holdContinue = true;
                 else
@@ -103,6 +120,11 @@ internal sealed class Fixture : Form
     {
         base.OnMouseDown(e);
         var point = new Point(e.X * 100 / sizePercent, e.Y * 100 / sizePercent);
+        if (screen == "Plain custom" && Primary.Contains(point))
+        {
+            Report("click", "Plain custom");
+            return;
+        }
         if (assetScene is not null)
         {
             var hit = assetScene.GetHit(screen, point);
@@ -163,15 +185,19 @@ internal sealed class Fixture : Form
         }
         var ratio = sizePercent / 100f;
         g.ScaleTransform(ratio, ratio);
+        if (screen == "Plain custom")
+            g.FillRectangle(Brushes.Teal, Primary);
         if (Array.IndexOf(Screens, screen) is var button && button >= 0)
             DrawBadge(g, Primary, screen, Colors[button]);
         if (gate)
             DrawBadge(g, Gate, "READY", Colors[7]);
+        if (stopGate)
+            DrawBadge(g, StopGate, "READY", Colors[7]);
         if (screen is "Discussion" or "Voting" or "Missing timer")
         {
             DrawBadge(g, Role, "WOLF", Colors[8]);
             if (screen != "Missing timer")
-                DrawLabel(g, Phase, screen + " 27s", 29);
+                DrawLabel(g, Phase, $"{screen} {seconds}s", 29);
             DrawLabel(g, KeyTarget, "M target", 17);
             for (var i = 0; i < Slots.Length; i++)
             {

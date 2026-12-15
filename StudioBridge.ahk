@@ -30,7 +30,7 @@ class StudioBridgeTransport {
 
     ReadPipe() {
         Critical()
-        if !ProcessExist(this.pid) || (!this.ready && A_TickCount - this.lastBeat >= 8000)
+        if !ProcessExist(this.pid) || A_TickCount - this.lastBeat >= (this.ready ? 5000 : 8000)
             ExitApp()
         if this.pipe = -1 {
             handle := DllCall("CreateFileW", "WStr", "\\.\pipe\WolvesvilleStudio-" this.session,

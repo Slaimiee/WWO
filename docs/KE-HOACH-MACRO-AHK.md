@@ -1,6 +1,6 @@
 # Kế hoạch phát triển Wolvesville Studio
 
-Ngày 15/12/2026 · Đã kiểm thử Bước 1–2
+Ngày 15/12/2026 · Đã kiểm thử Bước 1–3
 
 ## Hiện trạng
 
@@ -75,6 +75,12 @@ Tái hiện vai và Voting bị bỏ qua khi OCR bận, điểm giao giữa `Ref
 - Kiểm tra `AlwaysTransmit`, `TransmitUntil`, `TransmitOnce`, nhóm cha/con, `AND/OR`, giá trị timer thay đổi và mất OCR tạm thời. Sự kiện cũ không được kích hoạt nhầm việc cho trận sau.
 - Với ảnh thử, xác nhận đúng slot và số phiếu, nhận dạng được vai và chỉ chạy hành động Discussion trong pha đủ điều kiện.
 - `Stop` trả trạng thái rõ ràng khi quét chậm hoặc mất pipe. Kiểm tra thoát Studio và xác nhận worker đã dừng. Báo độ trễ trước và sau thay đổi bằng cùng bộ dữ liệu.
+
+Bước 3 giữ các Receive trong trận khi mất OCR ngắn hạn, tạm chờ thao tác trong trận và vẫn kiểm tra dấu hiệu quay về phòng. Các ca thử xác nhận payload từ 27 xuống 12 giây, mất chữ rồi nhận lại ở pha Voting. Nhánh tín hiệu kiểm tra Always/Until/Once, nhóm AND/OR và việc khởi tạo lại tín hiệu ở trận sau.
+
+Watchdog được kiểm tra với máy chủ Named Pipe còn sống nhưng không trả lời. Bản trước thay đổi giữ worker sống hết thời gian chờ thử nghiệm. Bản sau thoát khoảng 4,15 giây sau heartbeat đầu tiên không được xác nhận. Cùng ca yêu cầu Dừng khi đang quét, event idle đến sau 63 ms ở baseline và 30 ms ở lượt kiểm tra Bước 3. Đây là số đo từng lượt trên fixture, không phải giới hạn độ trễ chung.
+
+Ca PNG trong cửa sổ bị che ở tỷ lệ 75% trước đây hết 10 giây mà không bấm được Custom. Sau khi thêm phép so khớp riêng cho mẫu nút đã thu phóng, một lượt ghi nhận cú bấm đầu tiên sau 2,35 giây kể từ lệnh chạy. Vùng trơn cùng màu không bị bấm nhầm trong ca đối chứng. Các số đo này là thời gian từ lệnh hoặc sự kiện đầu vào đến thao tác quan sát được. Chưa có số đo tách riêng chụp, OCR và xử lý native.
 
 ### Step 4 — P1 · Cải thiện giám sát và trải nghiệm thiết kế
 

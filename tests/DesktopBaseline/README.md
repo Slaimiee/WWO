@@ -21,3 +21,5 @@ Các ca ASSET dùng bản sao hồ sơ Wolvesville.Studio.json và PNG trong Res
     dotnet run --project tests/DesktopBaseline --no-build -- ASSET
 
 Hai ca ASSET-END kiểm tra cả trường hợp có và thiếu ảnh tiêu đề kết quả. ASSET-WOLF và ASSET-COUPLE kiểm tra dòng chat thực nhận sau Enter. ASSET-ROLE-CARD kiểm tra tín hiệu thẻ vai xuất hiện trước đồng hồ trận và nhóm Sói khi thẻ đã đóng. ASSET-VOTE đặt icon sói ở hai ô, với mẫu vote hợp lệ chỉ ở ô thứ ba. ASSET-VOTE-HAND đặt mẫu other_vote.png ở ô thứ hai.
+
+TX-03-modes kiểm tra Always, Until, Once, nhóm AND/OR và vòng reset giữa hai trận. TX-04-timer đối chiếu payload khi số giây thay đổi, khi OCR mất chữ và khi pha xuất hiện lại. PIPE-02-watchdog giữ tiến trình host và pipe tồn tại nhưng dừng trả lời heartbeat. Chạy ca này riêng với đối số PIPE-02-watchdog. CAP-02-plain xác minh vùng nền trơn cùng màu không bị nhận nhầm thành nút ở 75%.
