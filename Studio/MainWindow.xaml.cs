@@ -376,6 +376,7 @@ public partial class MainWindow : Window
         monitorIndicators = null;
         monitorSignalIndicators = null;
         monitorFlow = null;
+        monitorRules = null;
         monitorScanStatus = null;
         monitorLogView = null;
         monitorProblemView = null;
@@ -532,7 +533,7 @@ public partial class MainWindow : Window
                 return Exchange(ScenarioAdapter.WorkspaceCommand(picker, row, condition).Rows, render: false, hide: true);
             }));
         var isStep = target[1] == "step";
-        tools.Children.Add(BlockButton(isStep ? "▶ Quét thử bước" : "▶ Chạy thử khối", () => ProbeBlock(target[1], row, condition)));
+        tools.Children.Add(BlockButton("Quét thử · chỉ xem", () => ProbeBlock(target[1], row, condition)));
         var canClick = isStep
             ? records.Any(record => record[0] == "blockStep" && record[1] == target[2] && record[8] != "1")
             : target[1] == "action" && records.Any(record => record[0] == "blockRule" && record[1] == target[2]
@@ -540,6 +541,56 @@ public partial class MainWindow : Window
         if (canClick)
             tools.Children.Add(TestClickButton(target[1], row));
         inspectorHost.Children.Insert(1, tools);
+        var regionField = target[1] == "action" ? "target" : "region";
+        if (inputs.TryGetValue(regionField, out var regionValue))
+        {
+            var preview = new StackPanel { Margin = new Thickness(0, 5, 0, 10) };
+            tools.Children.Add(BlockButton("Xem vùng đã vẽ", () => PreviewInspectorRegion(regionValue(), preview)));
+            inspectorHost.Children.Insert(2, preview);
+        }
+    }
+
+    private async Task PreviewInspectorRegion(string name, StackPanel preview)
+    {
+        preview.Children.Clear();
+        var caption = Caption();
+        caption.TextWrapping = TextWrapping.Wrap;
+        preview.Children.Add(caption);
+        if (string.IsNullOrWhiteSpace(name) || name == "auto" || name.EndsWith('*'))
+        {
+            caption.Text = "Chọn tên một vùng cụ thể để xem ảnh hiện tại.";
+            return;
+        }
+        if (busy || connection is not { } worker)
+            return;
+        busy = true;
+        caption.Text = "Đang đọc vùng đã khóa…";
+        try
+        {
+            worker.GrantForeground();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var reply = await worker.SendAsync("TEST_BLOCK", new { kind = "region", row = 1, region = name }, timeout.Token);
+            var width = reply.GetProperty("width").GetInt32();
+            var height = reply.GetProperty("height").GetInt32();
+            if (width is < 1 or > 440 || height is < 1 or > 250)
+                throw new InvalidDataException("Kích thước ảnh xem trước không hợp lệ.");
+            var pixels = Convert.FromBase64String(reply.GetProperty("pixels").GetString()!);
+            if (pixels.Length != width * height * 4)
+                throw new InvalidDataException("Dữ liệu ảnh xem trước không hợp lệ.");
+            var bitmap = System.Windows.Media.Imaging.BitmapSource.Create(width, height, 96, 96,
+                System.Windows.Media.PixelFormats.Bgr32, null, pixels, width * 4);
+            bitmap.Freeze();
+            caption.Text = $"{reply.GetProperty("region").GetString()} · X {reply.GetProperty("x").GetInt32()} · Y {reply.GetProperty("y").GetInt32()}"
+                + $" · {reply.GetProperty("regionWidth").GetInt32()} × {reply.GetProperty("regionHeight").GetInt32()} px";
+            var image = new Image { Source = bitmap, Stretch = Stretch.Uniform, MaxHeight = 250,
+                HorizontalAlignment = HorizontalAlignment.Left };
+            System.Windows.Automation.AutomationProperties.SetName(image, $"Ảnh vùng {name}");
+            preview.Children.Add(image);
+            if (!closing && preview.IsVisible)
+                Activate();
+        }
+        catch (Exception ex) { caption.Text = ex.Message; }
+        finally { busy = false; }
     }
 
     private StackPanel Card(string title, Grid? host = null, int column = 0)
@@ -645,7 +696,7 @@ public partial class MainWindow : Window
                 var editableHint = id switch
                 {
                     "file" => "Ví dụ abc.png", "region" => "Chọn vùng hoặc nhập tên", "gate" or "stop" => "Tên tín hiệu • tùy chọn",
-                    "stepReceive" => "Bỏ trống để chạy theo thứ tự",
+                    "stepReceive" => "Bỏ trống để bước tự nhận diện",
                     "target" => "Chọn vùng đã vẽ hoặc nhập tên",
                     "outputSignal" => "Để trống để phát theo tên luật",
                     _ => "Chọn giá trị hoặc nhập trực tiếp"

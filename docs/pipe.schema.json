@@ -179,6 +179,7 @@
             {"type":"object","additionalProperties":false,"required":["type","sessionId"],"properties":{"type":{"const":"RECORD_STARTED"},"sessionId":{"$ref":"#/$defs/token"}}},
             {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"IMAGE_SAMPLE_DELETED"}}},
             {"type":"object","additionalProperties":false,"required":["type","message"],"properties":{"type":{"const":"TEST_RESULT"},"message":{"type":"string"},"matched":{"type":"boolean"}}},
+            {"$ref":"#/$defs/regionPreview"},
             {"type":"object","additionalProperties":false,"required":["type","program"],"properties":{"type":{"const":"PROGRAM_VALID"},"program":{"type":"array"}}},
             {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"RECORD_STOPPED"}}},
             {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"RECORD_DISCARDED"}}},
@@ -379,13 +380,44 @@
     {"type":"object","additionalProperties":false,"required":["v","type","sessionId","seq","body"],"properties":{"v":{"const":1},"type":{"const":"EVENT_RECORD_FRAME"},"sessionId":{"$ref":"#/$defs/token"},"seq":{"$ref":"#/$defs/seq"},"body":{"type":"object","additionalProperties":false,"required":["sessionId","frameIndex","imagePath","actionType","key","clientX","clientY","endX","endY","timestampMs","clientW","clientH"],"properties":{"sessionId":{"$ref":"#/$defs/token"},"frameIndex":{"type":"integer","minimum":1,"maximum":120},"imagePath":{"type":"string","pattern":"^Recordings/[a-f0-9]{32}/frame_[0-9]{3}\\.png$"},"actionType":{"enum":["click","drag","key"]},"key":{"enum":["","Enter","Escape","Tab","Up","Down","Left","Right"]},"text":{"type":"string","maxLength":256},"clientX":{"type":"integer","minimum":-1,"maximum":32767},"clientY":{"type":"integer","minimum":-1,"maximum":32767},"endX":{"type":"integer","minimum":-1,"maximum":32767},"endY":{"type":"integer","minimum":-1,"maximum":32767},"timestampMs":{"type":"integer","minimum":0,"maximum":305000},"clientW":{"type":"integer","minimum":1,"maximum":32768},"clientH":{"type":"integer","minimum":1,"maximum":32768}}}}},
     {"type":"object","additionalProperties":false,"required":["v","type","sessionId","seq","body"],"properties":{"v":{"const":1},"type":{"const":"EVENT_RECORD_STOPPED"},"sessionId":{"$ref":"#/$defs/token"},"seq":{"$ref":"#/$defs/seq"},"body":{"type":"object","additionalProperties":false,"required":["sessionId","reason","count"],"properties":{"sessionId":{"$ref":"#/$defs/token"},"reason":{"enum":["stopped","targetLost","limit","writeError"]},"count":{"type":"integer","minimum":0,"maximum":120}}}}},
     {"type":"object","additionalProperties":false,"required":["v","type","sessionId","id","body"],"properties":{"v":{"const":1},"type":{"const":"DELETE_IMAGE_SAMPLE"},"sessionId":{"$ref":"#/$defs/token"},"id":{"$ref":"#/$defs/token"},"body":{"type":"object","additionalProperties":false,"required":["file","number"],"properties":{"file":{"type":"string"},"number":{"type":"integer","minimum":0,"maximum":999999999}}}}},
-    {"type":"object","additionalProperties":false,"required":["v","type","sessionId","id","body"],"properties":{"v":{"const":1},"type":{"const":"TEST_BLOCK"},"sessionId":{"$ref":"#/$defs/token"},"id":{"$ref":"#/$defs/token"},"body":{"type":"object","additionalProperties":false,"required":["kind","row"],"properties":{"kind":{"enum":["step","transmit","condition","action"]},"row":{"type":"integer","minimum":1},"target":{"type":"integer","minimum":0},"execute":{"type":"boolean","default":false},"activate":{"type":"boolean","default":true},"program":{"$ref":"#/$defs/programTree"}}}}},
+    {"type":"object","additionalProperties":false,"required":["v","type","sessionId","id","body"],"properties":{"v":{"const":1},"type":{"const":"TEST_BLOCK"},"sessionId":{"$ref":"#/$defs/token"},"id":{"$ref":"#/$defs/token"},"body":{"type":"object","additionalProperties":false,"required":["kind","row"],"properties":{"kind":{"enum":["step","transmit","condition","action","region"]},"row":{"type":"integer","minimum":1},"region":{"type":"string","minLength":1,"maxLength":120},"target":{"type":"integer","minimum":0},"execute":{"type":"boolean","default":false},"activate":{"type":"boolean","default":true},"program":{"$ref":"#/$defs/programTree"}},"if":{"properties":{"kind":{"const":"region"}}},"then":{"required":["region"],"properties":{"execute":{"const":false}}}}}},
+    {
+      "type": "object", "additionalProperties": false, "required": ["v","type","sessionId","seq","body"],
+      "properties": {
+        "v": {"const":1}, "type": {"const":"EVENT_SCAN_PROGRESS"}, "sessionId": {"$ref":"#/$defs/token"}, "seq": {"$ref":"#/$defs/seq"},
+        "body": {
+          "type":"object", "additionalProperties":false, "required":["revision","runId","stage","focus","finished","lastStep","items"],
+          "properties":{
+            "revision":{"$ref":"#/$defs/revision"}, "runId":{"$ref":"#/$defs/token"}, "stage":{"type":"string"},
+            "focus":{"type":"string"}, "finished":{"type":"boolean"}, "lastStep":{"type":"string"},
+            "items":{"type":"object","additionalProperties":{"$ref":"#/$defs/scanItem"}}
+          }
+        }
+      }
+    },
     {"type":"object","additionalProperties":false,"required":["v","type","sessionId","id","body"],"properties":{"v":{"const":1},"type":{"const":"VALIDATE_PROGRAM"},"sessionId":{"$ref":"#/$defs/token"},"id":{"$ref":"#/$defs/token"},"body":{"type":"object","additionalProperties":false,"required":["program"],"properties":{"program":{"$ref":"#/$defs/programTree"}}}}},
     {"type":"object","additionalProperties":false,"required":["v","type","sessionId","id","body"],"properties":{"v":{"const":1},"type":{"const":"GET_AUTHORING_VIEW"},"sessionId":{"$ref":"#/$defs/token"},"id":{"$ref":"#/$defs/token"},"body":{"type":"object","additionalProperties":false,"required":["page"],"properties":{"page":{"type":"string"}}}}},
     {"type":"object","additionalProperties":false,"required":["v","type","sessionId","id","body"],"properties":{"v":{"const":1},"type":{"const":"EDIT_AUTHORING_ITEM"},"sessionId":{"$ref":"#/$defs/token"},"id":{"$ref":"#/$defs/token"},"body":{"type":"object","additionalProperties":false,"required":["page","action","index","target","fields"],"properties":{"page":{"type":"string"},"action":{"type":"string"},"index":{"type":"integer","minimum":0},"target":{"type":"string"},"fields":{"type":"object","additionalProperties":{"type":"string"}}}}}},
     {"type":"object","additionalProperties":false,"required":["v","type","sessionId","seq","body"],"properties":{"v":{"const":1},"type":{"const":"EVENT_GROUP_UPDATE"},"sessionId":{"$ref":"#/$defs/token"},"seq":{"$ref":"#/$defs/seq"},"body":{"type":"object","additionalProperties":false,"required":["revision","runId","name","active"],"properties":{"revision":{"$ref":"#/$defs/revision"},"runId":{"$ref":"#/$defs/token"},"name":{"type":"string"},"active":{"type":"boolean"}}}}}
   ],
   "$defs": {
+    "scanItem": {
+      "type":"object", "additionalProperties":false, "required":["kind","name","state","detail","group"],
+      "properties":{
+        "kind":{"enum":["flow","groupStep","rule","signal"]}, "name":{"type":"string"},
+        "state":{"type":"string"}, "detail":{"type":"string"}, "group":{"type":"string"}
+      }
+    },
+    "regionPreview": {
+      "type":"object", "additionalProperties":false, "required":["type","region","width","height","pixels","x","y","regionWidth","regionHeight"],
+      "properties":{
+        "type":{"const":"REGION_PREVIEW"}, "region":{"type":"string","minLength":1,"maxLength":120},
+        "width":{"type":"integer","minimum":1,"maximum":440}, "height":{"type":"integer","minimum":1,"maximum":250},
+        "pixels":{"type":"string","contentEncoding":"base64","maxLength":586668},
+        "x":{"type":"integer","minimum":0}, "y":{"type":"integer","minimum":0},
+        "regionWidth":{"type":"integer","minimum":1}, "regionHeight":{"type":"integer","minimum":1}
+      }
+    },
     "programTree": {"type":"object","additionalProperties":false,"required":["stacks"],"properties":{"stacks":{"type":"array","items":{"$ref":"urn:wolvesville:studio-storage:2#/$defs/stack"},"maxItems":100}}},
     "recordRegion": {"type":"object","additionalProperties":false,"required":["x","y","width","height"],"properties":{"x":{"type":"integer","minimum":0,"maximum":32767},"y":{"type":"integer","minimum":0,"maximum":32767},"width":{"type":"integer","minimum":1,"maximum":32768},"height":{"type":"integer","minimum":1,"maximum":32768}}},
     "token": {"type": "string","pattern": "^[a-f0-9]{32}$"},

@@ -136,6 +136,76 @@
         return -1
     }
 
+    static VoteBadges(image, left, top, width, height, sx, sy, checkpoint, colors) {
+        pixels := image.Pixels()
+        gray := Map(), pink := Map()
+        grayBlue := colors.gray & 255, pinkBlue := colors.pink & 255
+        right := Min(image.w, left + width), bottom := Min(image.h, top + height)
+        left := Max(0, left), top := Max(0, top)
+        Loop bottom - top {
+            if Mod(A_Index, 4) = 1
+                checkpoint.Call()
+            y := top + A_Index - 1
+            offset := (y * image.w + left) * 4
+            Loop right - left {
+                color := NumGet(pixels, offset, "UInt")
+                blue := color & 255
+                if Abs(blue - grayBlue) <= 8 && ScreenBitmap.ColorsMatch(color, colors.gray, 8)
+                    gray[offset // 4] := true
+                else if Abs(blue - pinkBlue) <= 8 && ScreenBitmap.ColorsMatch(color, colors.pink, 8)
+                    pink[offset // 4] := true
+                offset += 4
+            }
+        }
+        return {gray: this.HasBadgeComponent(image, gray, sx, sy, checkpoint),
+            pink: this.HasBadgeComponent(image, pink, sx, sy, checkpoint)}
+    }
+
+    static HasBadgeComponent(image, points, sx, sy, checkpoint) {
+        while points.Count {
+            checkpoint.Call()
+            first := -1
+            for key in points {
+                first := key
+                break
+            }
+            pending := [first]
+            points.Delete(first)
+            count := 0
+            left := image.w, top := image.h, right := bottom := -1
+            while pending.Length {
+                cell := pending.Pop()
+                x := Mod(cell, image.w), y := cell // image.w
+                count += 1
+                left := Min(left, x), top := Min(top, y), right := Max(right, x), bottom := Max(bottom, y)
+                for next in [x ? cell - 1 : -1, x + 1 < image.w ? cell + 1 : -1, cell - image.w, cell + image.w]
+                    if points.Has(next) {
+                        points.Delete(next)
+                        pending.Push(next)
+                    }
+            }
+            w := right - left + 1, h := bottom - top + 1
+            if w < 18 * sx || h < 18 * sy || w > 50 * sx || h > 50 * sy || count < w * h * 0.32
+                continue
+            cx := (left + right) / 2, cy := (top + bottom) / 2
+            if this.BadgeColor(image, cx - w * 0.58, cy, 0xFFFFFF, 22)
+                && this.BadgeColor(image, cx + w * 0.77, cy + h * 0.4, 0xF7CFAA, 32)
+                return true
+        }
+        return false
+    }
+
+    static BadgeColor(image, x, y, color, tolerance) {
+        x := Round(x), y := Round(y)
+        for delta in [[0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]] {
+            px := x + delta[1], py := y + delta[2]
+            if px >= 0 && py >= 0 && px < image.w && py < image.h
+                && ScreenBitmap.ColorsMatch(image.ColorAt(px, py), color, tolerance)
+                return true
+        }
+        return false
+    }
+
     HandColor(image, x, y, color, tolerance) {
         x := Round(x), y := Round(y)
         return x >= 0 && y >= 0 && x < image.w && y < image.h

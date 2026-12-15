@@ -294,9 +294,24 @@
                 if start != 1 || !after
                     data .= this.Record("setupIncomplete", "Luồng phòng cần đúng một bước Bắt đầu trận và ít nhất một bước Sau trận.")
                 data .= this.Record("monitorSnapshot", this.sequence, m.background ? 1 : 0)
-                for group in a.groups
+                for index, step in s.steps {
+                    key := (step.stage = 6 ? "groupStep/" : "flow/") index
+                    enabled := a.IsEnabled(step.group) && (step.stage != 6 || step.group)
+                    data .= this.Record("monitorStep", key, step.stage, s.stages[step.stage], step.label,
+                        enabled ? 1 : 0, s.StepRecognition(step))
+                }
+                for group in a.groups {
+                    receives := ""
+                    for signal in group.receives
+                        receives .= (receives ? ", " : "") signal
                     data .= this.Record("monitorGroup", group.name, m.state != "idle"
-                        && (m.scanning ? this.groupStates.Get(group.name, false) : a.IsActive(group.name)) ? 1 : 0)
+                        && (m.scanning ? this.groupStates.Get(group.name, false) : a.IsActive(group.name)) ? 1 : 0,
+                        group.receiveMode <= 2 && receives
+                            ? (group.receiveMode = 2 ? "Nhận đủ " : "Nhận một trong ") receives : "",
+                        group.parent)
+                }
+                for rule in r.rules
+                    data .= this.Record("monitorRule", rule.name, rule.group, rule.enabled ? 1 : 0)
                 activeSignals := m.scanning ? this.signalStates : a.live
                 signalNames := Map()
                 signalNames.CaseSense := "Off"

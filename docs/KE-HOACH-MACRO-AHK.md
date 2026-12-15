@@ -1,6 +1,6 @@
 # Kế hoạch phát triển Wolvesville Studio
 
-Ngày 15/12/2026 · Đã kiểm thử Bước 1–3
+Ngày 15/12/2026 · Đã kiểm thử Bước 1–4
 
 ## Hiện trạng
 
@@ -89,6 +89,12 @@ Hiển thị nhất quán tín hiệu đang lấy mẫu, tín hiệu đang phát
 - Người dùng có thể lần từ một luật hay bước đang chờ đến đúng nhóm, tín hiệu hoặc vùng gây chờ.
 - Đổi tab trong khi chạy vẫn giữ trạng thái và nhật ký. Cảnh báo nhận diện dễ thấy hơn thông báo trạng thái lặp.
 - Xem vùng và chạy thử nhận diện ngay tại mục đang chỉnh. Giao diện phân biệt rõ xem trước với chế độ sẽ bấm hoặc gửi phím.
+
+Bước 4 thêm mục **Luật trong trận**. Lý do chờ nêu nhóm cha, tên tín hiệu hoặc vùng nhận diện khi có dữ liệu. Khung thuộc tính có **Xem vùng đã vẽ**, **Quét thử · chỉ xem** và nút bấm thử riêng. Ảnh xem vùng đi qua Named Pipe dưới dạng điểm ảnh, giới hạn 440 × 250 để hiển thị tại chỗ. Đã bổ sung EVENT_SCAN_PROGRESS và phản hồi ảnh xem vùng vào schema.
+
+Theo yêu cầu cập nhật Voting, cấu hình cục bộ dùng hand-icon trên handvote*. Một ảnh client dùng chung cho các ô. Bộ nhận diện đối chiếu màu tay áo từ other_vote.png và vote.png, cùng đường viền và màu bàn tay. Số trên ngón tay đứng ngoài quyết định. Đã thấy dấu hồng thì chốt dừng bấm cho pha Voting hiện tại. Các lượt tìm ảnh vai chạy theo lát thời gian để nhường CPU cho thao tác vote.
+
+Toàn bộ tám ca ảnh mẫu, ca xem vùng/quét thử và ca luật chờ tín hiệu đều đạt. Trong lượt đo, ca ảnh mẫu đi từ hiển thị Voting đến cú bấm sau 1,08–1,93 giây. Ca có vùng cắt từ ảnh người dùng gửi bấm đúng ô 1 sau 5,10 giây, gồm cả thời gian xác nhận pha và các kiểm tra của runtime. Chưa chạy trên trận thật. Hồ sơ dùng script riêng và có bản sao trước khi sửa. [Hướng dẫn kiểm thử](../tests/DesktopBaseline/README.md)
 
 ### Step 5 — P2 · Thu gọn ranh giới dữ liệu WPF và AHK
 

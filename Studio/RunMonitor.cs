@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Globalization;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 
@@ -20,6 +21,7 @@ public partial class MainWindow
     private ScenarioAdapter.ScanProgress? lastCompletedScan;
     private WrapPanel? monitorSignalIndicators;
     private StackPanel? monitorFlow;
+    private StackPanel? monitorRules;
     private TextBlock? monitorScanStatus;
 
     private async Task StopMonitoredRun()
@@ -85,12 +87,14 @@ public partial class MainWindow
         var signalsCard = Card("Nhóm và tín hiệu");
         monitorScanStatus = Caption();
         monitorScanStatus.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetLiveSetting(monitorScanStatus, AutomationLiveSetting.Polite);
         signalsCard.Children.Add(monitorScanStatus);
         signalsCard.Children.Add(new TextBlock { Text = "Nhóm", FontWeight = FontWeights.SemiBold });
         signalsCard.Children.Add(monitorIndicators);
         signalsCard.Children.Add(new TextBlock { Text = "Tín hiệu", FontWeight = FontWeights.SemiBold });
         signalsCard.Children.Add(monitorSignalIndicators);
         monitorFlow = Card("Luồng phòng và bước nhóm");
+        monitorRules = Card("Luật trong trận");
         monitorLogView = new ListBox { ItemsSource = monitorEntries, Height = 235 };
         Card("Nhật ký hoạt động").Children.Add(monitorLogView);
         monitorProblemView = new ListBox { ItemsSource = monitorProblems, MaxHeight = 180, Foreground = Brush("Danger"),
@@ -233,17 +237,23 @@ public partial class MainWindow
 
     private void DrawMonitorIndicators()
     {
-        if (monitorIndicators is null || monitorSignalIndicators is null || monitorFlow is null || monitorScanStatus is null)
+        if (monitorIndicators is null || monitorSignalIndicators is null || monitorFlow is null
+            || monitorRules is null || monitorScanStatus is null)
             return;
         monitorIndicators.Children.Clear();
         monitorSignalIndicators.Children.Clear();
         var items = lastCompletedScan?.Items ?? monitorScan?.Items;
         var focus = monitorScan?.Items.GetValueOrDefault(monitorScan.Focus);
+        ScenarioAdapter.ScanItem? Item(string key) =>
+            monitorScan?.Items.GetValueOrDefault(key) ?? items?.GetValueOrDefault(key);
         monitorScanStatus.Text = workspacePaused ? "Đã tạm ngưng quét"
             : monitorScan is null ? "Tiến độ quét sẽ hiện khi chạy."
             : focus is null ? monitorScan.Stage
             : $"{monitorScan.Stage} · Đang quét {focus.Name} · {focus.Detail}";
-        var groups = records.Where(row => row[0] == "monitorGroup").Select(row => row[1]).Concat(liveGroups.Keys)
+        var groupRows = records.Where(row => row[0] == "monitorGroup")
+            .GroupBy(row => row[1], StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(rows => rows.Key, rows => rows.First(), StringComparer.OrdinalIgnoreCase);
+        var groups = groupRows.Keys.Concat(liveGroups.Keys)
             .Distinct(StringComparer.OrdinalIgnoreCase);
         foreach (var group in groups)
         {
@@ -252,7 +262,11 @@ public partial class MainWindow
                 string.Equals(focus.Group, group, StringComparison.OrdinalIgnoreCase);
             var checks = items?.Values.Where(item => item.Kind is "rule" or "groupStep" &&
                 string.Equals(item.Group, group, StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
-            var detail = string.Join("\n", checks.Select(item => $"{item.Name} · {ScanState(item.State)} · {item.Detail}"));
+            var first = groupRows.GetValueOrDefault(group);
+            var note = first is { Length: > 4 }
+                ? Details(first[3], first[4].Length == 0 ? "" : $"Nhóm cha {first[4]}") : "";
+            var detail = string.Join("\n", checks.Select(item => $"{item.Name} · {ScanState(item.State)} · {item.Detail}")
+                .Prepend(note).Where(text => text.Length != 0));
             var state = scanning ? "đang quét" : active ? "bật" : "chờ";
             AddIndicator(monitorIndicators, group, state, detail, scanning ? "scanning" : active ? "matched" : "waiting");
         }
@@ -260,10 +274,7 @@ public partial class MainWindow
             .Distinct(StringComparer.OrdinalIgnoreCase);
         foreach (var signal in signals)
         {
-            var item = items?.Values.FirstOrDefault(value => value.Kind == "signal" &&
-                string.Equals(value.Name, signal, StringComparison.OrdinalIgnoreCase));
-            if (focus is { Kind: "signal" } && string.Equals(focus.Name, signal, StringComparison.OrdinalIgnoreCase))
-                item = focus;
+            var item = Item($"signal/{signal}");
             var active = runtimeSignals.TryGetValue(signal, out var payload);
             var state = item?.State == "scanning" || item?.State == "error" ? item.State
                 : active ? "active" : item?.State ?? "idle";
@@ -279,23 +290,52 @@ public partial class MainWindow
         // Card owns its heading. Keep it when refreshing the rows.
         while (monitorFlow.Children.Count > 1)
             monitorFlow.Children.RemoveAt(monitorFlow.Children.Count - 1);
-        var steps = items?.Where(entry => entry.Value.Kind is "flow" or "groupStep").ToList() ?? [];
-        if (focus is { Kind: "flow" or "groupStep" } && !steps.Any(entry => entry.Key == monitorScan!.Focus))
-            steps.Add(new(monitorScan!.Focus, focus));
-        foreach (var (key, previous) in steps)
+        var stages = records.Where(row => row[0] == "monitorStep").ToLookup(row => row[2]);
+        foreach (var stage in new[] { "1", "2", "3", "4", "5", "6" })
         {
-            var step = key == monitorScan?.Focus && focus is not null ? focus : previous;
+            var rows = stages[stage];
+            var first = rows.FirstOrDefault();
+            if (first is null && stage != "3")
+                continue;
             monitorFlow.Children.Add(new TextBlock
             {
-                Text = $"{step.Name} · {ScanState(step.State)} · {step.Detail}", Foreground = ScanColors(step.State).Ink,
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 4)
+                Text = first?[3] ?? "Sau trận", FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 6, 0, 2)
             });
+            if (first is null)
+                monitorFlow.Children.Add(EmptyBlocks("Chưa cấu hình bước sau trận."));
+            foreach (var row in rows)
+            {
+                var scan = Item(row[1]);
+                var state = row[5] == "0" ? "disabled" : scan?.State ?? "idle";
+                var detail = scan?.Detail ?? row[6];
+                monitorFlow.Children.Add(new TextBlock
+                {
+                    Text = $"{row[4]} · {ScanState(state)} · {detail}", Foreground = ScanColors(state).Ink,
+                    TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 4)
+                });
+            }
         }
         if (monitorScan is { LastStep.Length: > 0 } progress)
             monitorFlow.Children.Add(new TextBlock { Text = $"Bước vừa thực hiện · {progress.LastStep}",
                 Foreground = Brushes.DarkGreen, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 4) });
-        else if (steps.Count == 0)
-            monitorFlow.Children.Add(EmptyBlocks(workspacePaused ? "Đã tạm ngưng." : "Chưa có bước được kiểm tra."));
+
+        while (monitorRules.Children.Count > 1)
+            monitorRules.Children.RemoveAt(monitorRules.Children.Count - 1);
+        var ruleRows = records.Where(row => row is ["monitorRule", _, _, _, ..]).ToArray();
+        if (ruleRows.Length == 0)
+            monitorRules.Children.Add(EmptyBlocks("Chưa có luật."));
+        foreach (var row in ruleRows)
+        {
+            var scan = Item($"rule/{row[1]}");
+            var state = row[3] == "0" ? "disabled" : scan?.State ?? "idle";
+            var title = Details(row[1], row[2], ScanState(state));
+            monitorRules.Children.Add(new TextBlock
+            {
+                Text = Details(title, scan?.Detail ?? ""), Foreground = ScanColors(state).Ink,
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 4)
+            });
+        }
 
         static void AddIndicator(WrapPanel panel, string name, string status, string detail, string state)
         {
@@ -311,15 +351,16 @@ public partial class MainWindow
     private static string ScanState(string state) => state switch
     {
         "scanning" => "đang quét", "active" => "đang phát", "matched" => "đã khớp",
-        "miss" => "chưa khớp", "waiting" => "đang chờ", "done" => "đã thực hiện",
-        "error" => "lỗi", _ => "chưa quét"
+        "miss" => "chưa khớp", "waiting" => "đang chờ", "pending" => "quét tiếp lượt sau",
+        "queued" => "đã vào hàng đợi", "done" => "đã thực hiện",
+        "error" => "lỗi", "disabled" => "đã tắt", _ => "chưa quét"
     };
 
     private static (Brush Ink, Brush Fill) ScanColors(string state) => state switch
     {
-        "scanning" => (Brushes.DarkBlue, Brushes.AliceBlue),
+        "scanning" or "pending" => (Brushes.DarkBlue, Brushes.AliceBlue),
         "active" or "matched" or "done" => (Brushes.DarkGreen, Brushes.Honeydew),
-        "waiting" => (Brushes.SaddleBrown, Brushes.FloralWhite),
+        "waiting" or "queued" => (Brushes.SaddleBrown, Brushes.FloralWhite),
         "error" => (Brushes.Firebrick, Brushes.MistyRose),
         _ => (Brushes.DimGray, Brushes.WhiteSmoke)
     };

@@ -37,7 +37,8 @@ internal static class Program
 
     private sealed record TestCase(string Id, string Initial, Func<Session, Task> Check,
         bool Gate = false, bool HoldStart = false, bool Background = false, int Scale = 100,
-        bool Assets = false, bool Heading = false, bool HoldContinue = false, bool GateContinue = false);
+        bool Assets = false, bool Heading = false, bool HoldContinue = false, bool GateContinue = false,
+        bool InspectorOnly = false);
 
     private static TestCase[] Cases() =>
     [
@@ -100,6 +101,9 @@ internal static class Program
             await t.SignalState("Lamp", "inactive");
             await t.SignalState("Pulse", "inactive");
             await t.Group("Either");
+            await Session.Wait(() => t.Log.Events.Any(item =>
+                item.Scan?.Items.GetValueOrDefault("rule/Wait for both") is { State: "waiting", Detail: var detail }
+                && detail.Contains("Lamp", StringComparison.Ordinal)), "rule waiting for Lamp");
             await t.Set("gate=1");
             await t.SignalState("Lamp", "active");
             await t.Set("stop-gate=1");
@@ -109,7 +113,7 @@ internal static class Program
             await t.Set("stop-gate=0");
             await t.SignalState("Pulse", "active");
             await t.SignalState("Latch", "active");
-        }),
+        }, Background: true),
         new("TX-04-timer", "Start", async t =>
         {
             await t.Clicks("Start");
@@ -162,6 +166,27 @@ internal static class Program
             await t.Set("Custom");
             await t.Clicks("Custom", "Create", "Start");
         }, Background: true, Scale: 75),
+        new("IDE-01-preview", "Custom", async t =>
+        {
+            var region = await t.Probe(new { kind = "region", row = 1, region = "button" });
+            var bounds = Rectangle.Inflate(Fixture.Primary, 12, 12);
+            var width = region.GetProperty("width").GetInt32();
+            var height = region.GetProperty("height").GetInt32();
+            if (region.GetProperty("type").GetString() != "REGION_PREVIEW" || width != bounds.Width || height != bounds.Height
+                || region.GetProperty("x").GetInt32() != bounds.X || region.GetProperty("y").GetInt32() != bounds.Y)
+                throw new InvalidOperationException("Preview did not use the configured client rectangle.");
+            var pixels = Convert.FromBase64String(region.GetProperty("pixels").GetString()!);
+            var offset = (15 * width + 15) * 4;
+            if (pixels.Length != width * height * 4 || pixels[offset] != 128 || pixels[offset + 1] != 128 || pixels[offset + 2] != 0)
+                throw new InvalidOperationException("Preview did not capture the fixture's teal pixels.");
+            var recognition = await t.Probe(new { kind = "step", row = 2, execute = false });
+            if (!recognition.GetProperty("matched").GetBoolean())
+                throw new InvalidOperationException("Quét thử did not recognize the exact fixture.");
+            await t.NoClicks(400);
+            await t.Probe(new { kind = "step", row = 2, execute = true });
+            await t.Clicks("Custom");
+            await t.NoClicks(300);
+        }, Background: true, InspectorOnly: true),
         new("ASSET-END-fallback", "Continue", CheckEndAssets, Assets: true),
         new("ASSET-END-heading", "Continue", CheckEndAssets, Assets: true, Heading: true),
         new("ASSET-WOLF", "Start", async t =>
@@ -188,14 +213,24 @@ internal static class Program
         new("ASSET-VOTE", "Start", async t =>
         {
             await t.Clicks("Start");
-            await t.Set("Voting");
-            await t.Clicks("slot3");
+            await t.Set("Voting hand");
+            await t.Clicks("slot2");
+            await t.Set("Voting confirmed");
+            await t.NoClicks(2200);
+            await t.Set("Voting hand");
+            await t.NoClicks(900);
         }, Assets: true, HoldStart: true),
         new("ASSET-VOTE-HAND", "Start", async t =>
         {
             await t.Clicks("Start");
-            await t.Set("Voting hand");
+            await t.Set("Voting hidden digit");
             await t.Clicks("slot2");
+        }, Assets: true, HoldStart: true),
+        new("ASSET-VOTE-SCREENSHOT", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Set("Voting real");
+            await t.Clicks("slot1");
         }, Assets: true, HoldStart: true)
     ];
 
@@ -211,7 +246,9 @@ internal static class Program
         if (selected == "PIPE-02-watchdog")
             return await CheckWatchdog() ? 0 : 1;
         var cases = Cases().Where(c => selected is null ? !c.Assets
-            : c.Id == selected || c.Id.StartsWith(selected + "-", StringComparison.Ordinal)).ToArray();
+            : c.Id == selected || c.Id.StartsWith(selected + "-", StringComparison.Ordinal))
+            .Where(c => c.Id != "ASSET-VOTE-SCREENSHOT"
+                || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WOLVESVILLE_TEST_VOTE_IMAGE"))).ToArray();
         var checkCrash = selected is null or "PIPE-01" or "PIPE-01-crash";
         if (cases.Length == 0 && !checkCrash)
         {
@@ -432,6 +469,7 @@ internal static class Program
         {
             groups.Add(Group("All", "", "Lamp", "Latch"));
             groups.Add(new { name = "Either", enabled = 1, parent = "", receives = new[] { "Lamp", "Latch" }, receiveMode = 1 });
+            rules.Add(Rule("Wait for both", "discussion-target", "All", Condition(6, "", "Night")));
             transmits.Add(Transmit("Lamp", "gate", "READY"));
             transmits.Add(Transmit("Latch", "gate", "READY", 2, "Release"));
             transmits.Add(Transmit("Pulse", "gate", "READY", 3));
@@ -572,7 +610,8 @@ internal static class Program
             if (test.HoldContinue)
                 await Set("hold-continue");
             worker.GrantForeground();
-            await Control("start");
+            if (!test.InspectorOnly)
+                await Control("start");
         }
 
         private void OnFixture(object sender, DataReceivedEventArgs args)
@@ -681,12 +720,18 @@ internal static class Program
 
         internal async Task Stop()
         {
-            if (stopped)
+            if (stopped || test.InspectorOnly)
                 return;
             await Control("stop");
             await Wait(() => log.Events.Any(item => item.Type == "EVENT_RUN_STATE" && item.State == "idle"),
                 "runtime idle");
             stopped = true;
+        }
+
+        internal async Task<JsonElement> Probe(object body)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            return await worker!.SendAsync("TEST_BLOCK", body, timeout.Token);
         }
 
         public async ValueTask DisposeAsync()

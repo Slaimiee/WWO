@@ -453,6 +453,9 @@
                 return [seat]
             otherWolves.Push(seat)
         }
+        for key in cache
+            if InStr(key, "pending|seat-image|" node.c "|") = 1 || InStr(key, "pending|seat-image|" node.b "|") = 1
+                return []
         if !otherWolves.Length
             return []
         otherWolves.InsertAt(1, own)

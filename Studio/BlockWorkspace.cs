@@ -295,7 +295,7 @@ public partial class MainWindow
         var label = "▶ Chạy thử " + scope;
         var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(9, 4, 9, 4), MinHeight = 30, IsEnabled = steps.Length != 0,
-            ToolTip = "Thử lần lượt các bước Set up trên cửa sổ đã khóa. Chờ tối đa 12 giây cho mỗi bước." };
+            ToolTip = "Thử nhận diện và bấm từng bước trên cửa sổ đã khóa. Chế độ thử bỏ qua điều kiện nhận tín hiệu. Chờ tối đa 12 giây cho mỗi bước." };
         button.Click += async (_, _) =>
         {
             if (Equals(button.Content, "■ Dừng chạy thử"))

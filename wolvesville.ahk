@@ -628,15 +628,7 @@ class WolvesvilleMacro {
                     this.rules.RefreshSignals(hwnd, client, cache, this.setup.MatchSignals(), true)
                     result := this.FindMatchExit(hwnd, area, client, cache, true)
                     priorityExit := !!result
-                    if !result && A_TickCount - checkedAt >= this.interval {
-                        checkedAt := A_TickCount
-                        fresh := Map()
-                        result := this.FindMatchExit(hwnd, area, client, fresh, true)
-                        if result {
-                            priorityExit := true
-                            cache := fresh
-                        }
-                    }
+                    ; ClickTarget rechecks the live result screen before sending input.
                     if !result
                         result := this.setup.FindGroupStep(hwnd, area, client, cache)
                     if !result {

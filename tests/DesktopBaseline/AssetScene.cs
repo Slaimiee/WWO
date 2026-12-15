@@ -7,6 +7,7 @@ internal sealed class AssetScene : IDisposable
 {
     private readonly JsonObject regions;
     private readonly string resources;
+    private readonly Bitmap? voteScreenshot;
     private readonly Dictionary<string, Bitmap> samples = new(StringComparer.Ordinal);
     private readonly bool showHeading;
 
@@ -17,6 +18,8 @@ internal sealed class AssetScene : IDisposable
         resources = Path.Combine(profile, "Resources");
         var phase = regions["phase"]!;
         Size = new Size((int)phase["clientW"]!, (int)phase["clientH"]!);
+        if (Environment.GetEnvironmentVariable("WOLVESVILLE_TEST_VOTE_IMAGE") is { Length: > 0 } screenshot)
+            voteScreenshot = new Bitmap(screenshot);
     }
 
     internal Size Size { get; }
@@ -71,7 +74,7 @@ internal sealed class AssetScene : IDisposable
         };
         if (target is not null && Region(target).Contains(at))
             return screen;
-        if (screen is "Discussion" or "Voting" or "Voting hand" or "Couple discussion" or "Role card")
+        if (screen is "Discussion" or "Voting" or "Voting hand" or "Voting confirmed" or "Voting hidden digit" or "Voting real" or "Couple discussion" or "Role card")
             for (var i = 1; i <= 4; i++)
                 if (Region($"slot{i}").Contains(at))
                     return $"slot{i}";
@@ -103,14 +106,38 @@ internal sealed class AssetScene : IDisposable
             case "Couple discussion":
             case "Voting":
             case "Voting hand":
+            case "Voting confirmed":
+            case "Voting hidden digit":
+            case "Voting real":
                 TextIn(g, Region("phase"), screen.StartsWith("Voting", StringComparison.Ordinal) ? "Voting 27s" : "Discussion 27s", 25);
                 for (var i = 1; i <= 4; i++)
                     g.DrawRectangle(Pens.LightGray, Region($"slot{i}"));
-                var own = Region("selfrole1");
+                var own = Region(screen == "Voting real" ? "selfrole5" : "selfrole1");
                 DrawSample(g, "name.png", new Rectangle(own.X, own.Y, own.Width, 40));
-                if (screen == "Voting hand")
+                if (screen == "Voting real")
                 {
-                    DrawSample(g, "other_vote.png", Region("handvote2"));
+                    var frame = voteScreenshot ?? throw new InvalidOperationException("WOLVESVILLE_TEST_VOTE_IMAGE is required.");
+                    var top = frame.Height - Size.Height;
+                    for (var index = 1; index <= 16; index++)
+                    {
+                        var target = Region($"handvote{index}");
+                        var x = target.X * frame.Width / Size.Width;
+                        var right = target.Right * frame.Width / Size.Width;
+                        g.DrawImage(frame, target, new Rectangle(x, top + target.Y, right - x, target.Height), GraphicsUnit.Pixel);
+                    }
+                    break;
+                }
+                if (screen is "Voting hand" or "Voting confirmed" or "Voting hidden digit")
+                {
+                    var hand = Region("handvote2");
+                    DrawSample(g, "other_vote.png", hand);
+                    if (screen == "Voting hidden digit")
+                    {
+                        using var skin = new SolidBrush(Color.FromArgb(247, 207, 170));
+                        g.FillEllipse(skin, hand.X + 46, hand.Y + 42, 18, 20);
+                    }
+                    if (screen == "Voting confirmed")
+                        DrawSample(g, "vote.png", Region("handvote3"));
                     break;
                 }
                 if (screen != "Couple discussion")
@@ -156,6 +183,7 @@ internal sealed class AssetScene : IDisposable
 
     public void Dispose()
     {
+        voteScreenshot?.Dispose();
         foreach (var image in samples.Values)
             image.Dispose();
     }

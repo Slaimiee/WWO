@@ -255,7 +255,7 @@
             "Vẽ riêng vùng hiện giây đếm ngược. Bỏ trống ô giá trị.",
             "Dùng pha và thời gian OCR chung. Bỏ trống vùng. Nhập Discussion, Night hoặc Voting > 5.",
             "Bỏ trống vùng. Nhập tên luật Phát tín hiệu. Nếu tín hiệu mang số ô, đích auto nhận số đó.",
-            "Vẽ vùng phiếu theo số ô. Nhập hand ở Giá trị để đọc số nghiêng trên bàn tay. Để trống để đọc kiểu cũ.",
+            "Vẽ vùng handvote theo số ô. Nhập hand-icon để tìm tay xám và dừng khi thấy tay hồng. hand vẫn đọc số phiếu.",
             "Ví dụ icon* và wolf.png. Trả về toàn bộ số ô có ảnh, có thể dùng để gửi vào chat.",
             "Nhập x,y,#RRGGBB,dung sai. Ví dụ 12,8,#FFAA00,10.",
             "Dán mẫu FindText v2 và chọn vùng nhận diện."]
@@ -732,6 +732,7 @@
         this.images := Map()
         this.nameMasks := 0
         this.voteMasks := 0
+        this.voteBadgeColors := 0
         this.actions.tx.templates := Map()
         this.ocr := 0
         this.ResetRound()
@@ -739,6 +740,7 @@
 
     ResetRound(started := false) {
         this.selfHint := 0
+        this.seatSearches := Map()
         this.last := Map()
         this.completed := Map()
         this.completed.CaseSense := "Off"
@@ -753,6 +755,7 @@
         this.programs.Reset()
         this.lastPhase := ""
         this.phaseSerial := 0
+        this.confirmedHandVote := 0
     }
 
     ResetScan() {
@@ -867,7 +870,8 @@
     }
 
     RememberAction(job) {
-        this.last[job.index] := job.key
+        if !job.action.HasOwnProp("voteIcon") || !job.action.voteIcon
+            this.last[job.index] := job.key
         if job.signature
             this.signals[job.index "|" job.signature] := true
     }
@@ -934,7 +938,7 @@
                 continue
             if !rule.enabled || !this.actions.IsActive(rule.group) {
                 if rule.enabled && !this.actions.IsActive(rule.group)
-                    this.ScanRule(rule, "waiting", "Nhóm " rule.group " chưa nhận tín hiệu")
+                    this.ScanRule(rule, "waiting", this.actions.WaitReason(rule.group))
                 this.DropReadyWork(index, false)
                 continue
             }
@@ -942,6 +946,10 @@
                 || (rule.opening && (!this.roundStarted || A_TickCount >= this.roundStarted + 10000)) {
                 if rule.once && this.completed.Has(rule.name) && this.actions.clock.phase = "Voting"
                     this.ScanRule(rule, "done", "Đã gửi thao tác " this.completed[rule.name] " · một lần mỗi trận")
+                else if rule.after && !this.completed.Has(rule.after)
+                    this.ScanRule(rule, "waiting", "Chờ luật " rule.after)
+                else if rule.opening && !this.completed.Has(rule.name)
+                    this.ScanRule(rule, "waiting", "Chỉ được phép chạy trong 10 giây đầu trận")
                 this.DropReadyWork(index, false)
                 continue
             }
@@ -974,7 +982,9 @@
                 job.action := action
                 job.payload := payload
                 job.signature := signature
-                this.ScanRule(rule, "queued", action.slot ? "Đích " action.slot : "Đang chờ lượt thực hiện")
+                this.ScanRule(rule, "queued", action.voteIcon
+                    ? cache.Get("voteDetail", "Đích " action.slot)
+                    : action.slot ? "Đích " action.slot : "Đang chờ lượt thực hiện")
             } catch as err {
                 this.macro.ScanCheckpoint()
                 this.DropReadyWork(index, false)
@@ -1069,10 +1079,12 @@
             cache.Delete("timerDetail")
         if cache.Has("selfDetail")
             cache.Delete("selfDetail")
+        if cache.Has("conditionDetail")
+            cache.Delete("conditionDetail")
         result := this.EvaluateRule(rule, hwnd, client, cache, excluded)
         detail := result && result.slot && result.slot != "slot0" ? "Đích " result.slot : "Điều kiện của luật"
         this.ScanRule(rule, result ? "matched" : "miss", cache.Get("voteDetail",
-            cache.Get("timerDetail", cache.Get("selfDetail", detail))))
+            cache.Get("timerDetail", cache.Get("selfDetail", result ? detail : cache.Get("conditionDetail", detail)))))
         return result
     }
 
@@ -1089,6 +1101,7 @@
         deadline := 0x7FFFFFFFFFFFFFFF
         imageMatched := false
         handVote := false
+        voteIcon := false
         seats := Map()
         actionType := rule.HasOwnProp("action") ? rule.action : 1
         priority := rule.mode = 4 && actionType = 1 && rule.target = "auto"
@@ -1136,6 +1149,7 @@
             if priority && slot && !requiredTimer
                 continue
             if condition.HasOwnProp("gate") && condition.gate && !this.actions.live.Has(condition.gate) {
+                cache["conditionDetail"] := "Chờ tín hiệu " condition.gate
                 if requiredTimer || (condition.kind = 1 && filters.Has(condition.region))
                     return 0
                 continue
@@ -1179,6 +1193,10 @@
                     throw err
                 }
             }
+            if !result && !cache.Has("conditionDetail")
+                cache["conditionDetail"] := this.types[condition.kind]
+                    . (condition.region ? " · vùng " condition.region : "")
+                    . (condition.value ? " · " SubStr(condition.value, 1, 120) : "")
             if requiredTimer {
                 if !result
                     return 0
@@ -1199,7 +1217,8 @@
             ambiguous := ambiguous || result.ambiguous || (slot && result.slot && slot != result.slot)
             if result.slot
                 slot := result.slot
-            handVote := handVote || (condition.kind = 8 && condition.value = "hand")
+            handVote := handVote || (condition.kind = 8 && (condition.value = "hand" || condition.value = "hand-icon"))
+            voteIcon := voteIcon || (result.HasOwnProp("voteIcon") && result.voteIcon)
             if result.slot
                 seats[result.slot] := true
             if result.HasOwnProp("seats")
@@ -1219,7 +1238,8 @@
         target := actionType = 2 ? (slot && !ambiguous ? "slot" slot : "")
             : (rule.target = "auto" ? "slot" slot : rule.target)
         return excluded && target = excluded ? 0 : {slot: target, signal: signal, deadline: deadline,
-            seat: slot && !ambiguous ? slot : 0, seats: seats, handVote: handVote}
+            seat: slot && !ambiguous ? slot : 0, seats: seats, handVote: handVote,
+            voteIcon: voteIcon}
     }
 
     RecognitionError(error, region, cache) {
@@ -1264,6 +1284,8 @@
                     + (query[2] = ">=" ? 1 : 0)) * 1000 - 250
             return {slot: 0, signal: "", ambiguous: false, deadline: deadline}
         }
+        if condition.kind = 8 && condition.value = "hand-icon"
+            return this.HandIconTarget(SubStr(condition.region, 1, -1), hwnd, client, cache, excluded)
         if condition.kind = 8
             return this.HighestVote(SubStr(condition.region, 1, -1), hwnd, client, cache, excluded, condition.value = "hand")
         if SubStr(condition.region, -1) != "*"
@@ -1338,8 +1360,9 @@
             templates := this.images.Get(file, 0)
         if file = "name.png" && RegExMatch(name, "i)^selfrole\d+$")
             area.h := Min(area.h, Max(1, Round(58 * area.sy)))
-        if RegExMatch(file, "i)^(?:ingame-role|priest|gunner|couple)\.png$")
-            && RegExMatch(name, "i)^(slot|selfrole)\d+$") {
+        roleIcon := RegExMatch(file, "i)^(?:ingame-role|priest|gunner|couple)\.png$")
+            && RegExMatch(name, "i)^(slot|selfrole)\d+$")
+        if roleIcon {
             width := Min(area.w, Max(1, Ceil(138 * area.sx)))
             height := Min(area.h, Max(1, Ceil(116 * area.sy)))
             if file != "couple.png"
@@ -1348,7 +1371,25 @@
             area.w := width
             area.h := height
         }
-        return cache[key] := templates && !!this.macro.Find(hwnd, area, templates, cache)
+        if !templates
+            return false
+        if roleIcon && this.macro.scanning && this.macro.background {
+            bounds := area.x "|" area.y "|" area.w "|" area.h "|" client.w "|" client.h
+            search := this.seatSearches.Get(key, 0)
+            if !search || search.bounds != bounds {
+                if this.seatSearches.Count >= 100
+                    this.seatSearches.Clear()
+                this.seatSearches[key] := search := {bounds: bounds, row: -1, attempt: 1}
+            }
+            search.until := A_TickCount + 15
+            hit := this.macro.Find(hwnd, area, templates, cache, search)
+            if !IsObject(hit) && hit = -1 {
+                cache["pending|" key] := true
+                return cache[key] := false
+            }
+            return cache[key] := !!hit
+        }
+        return cache[key] := !!this.macro.Find(hwnd, area, templates, cache)
     }
 
     WolfSeatHasVote(seat, hwnd, client, cache) {
@@ -1416,6 +1457,93 @@
             result.Push(sample)
         }
         return result
+    }
+
+    HandIconTarget(prefix, hwnd, client, cache, excluded) {
+        if this.confirmedHandVote && this.confirmedHandVote.phase = this.phaseSerial {
+            cache["voteDetail"] := "Đã có vote.png ở slot" this.confirmedHandVote.seat " · dừng bấm"
+            return 0
+        }
+        key := "vote-badges|" prefix
+        if !cache.Has(key)
+            cache[key] := this.ScanHandIconSlots(prefix, hwnd, client, cache)
+        badges := cache[key]
+        elapsed := " · " badges.checked " ô / " badges.elapsed " ms"
+        if badges.confirmed {
+            if this.actions.clock.phase = "Voting"
+                this.confirmedHandVote := {phase: this.phaseSerial, seat: badges.confirmed}
+            cache["voteDetail"] := "Đã có vote.png ở slot" badges.confirmed " · dừng bấm"
+            return 0
+        }
+        if badges.targets.Length {
+            own := this.SelfSeat(hwnd, client, cache)
+            for seat in badges.targets
+                if seat != own && "slot" seat != excluded {
+                    cache["voteDetail"] := "Đã thấy other_vote.png ở slot" seat " · bỏ qua chữ số" elapsed
+                    return {slot: seat, signal: "", ambiguous: false, deadline: 0x7FFFFFFFFFFFFFFF, voteIcon: true}
+                }
+        }
+        cache["voteDetail"] := "Chưa thấy ngón tay xám ở " prefix "*" elapsed
+        return 0
+    }
+
+    ScanHandIconSlots(prefix, hwnd, client, cache) {
+        started := A_TickCount
+        if !this.HasOwnProp("voteBadgeColors") || !this.voteBadgeColors {
+            this.voteBadgeColors := {gray: this.VoteCuffColor("other_vote.png", 0x999FBA),
+                pink: this.VoteCuffColor("vote.png", 0xEB5181)}
+        }
+        if this.macro.background {
+            viewport := client
+            frame := this.macro.BackgroundFrame(hwnd, client, cache)
+        } else {
+            viewport := this.macro.VisibleClient(hwnd)
+            if !viewport || !WinActive(hwnd)
+                return {targets: [], confirmed: 0, checked: 0, elapsed: 0}
+            frame := ScreenBitmap.Copy(viewport.w, viewport.h, viewport.x, viewport.y)
+        }
+        targets := []
+        checked := 0
+        checkpoint := ObjBindMethod(this.macro, "ScanCheckpoint")
+        Loop 16 {
+            seat := A_Index
+            area := this.ScreenArea(prefix seat, client)
+            if !area || !this.regions.Has("slot" seat)
+                continue
+            if !this.macro.background && !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+                continue
+            padX := Ceil(4 * area.sx), padY := Ceil(4 * area.sy)
+            checked += 1
+            hit := WolvesvilleOCR.VoteBadges(frame, area.x - viewport.x - padX, area.y - viewport.y - padY,
+                area.w + padX * 2, area.h + padY * 2, area.sx, area.sy, checkpoint, this.voteBadgeColors)
+            if hit.pink
+                return {targets: [], confirmed: seat, checked: checked, elapsed: A_TickCount - started}
+            if hit.gray
+                targets.Push(seat)
+        }
+        return {targets: targets, confirmed: 0, checked: checked, elapsed: A_TickCount - started}
+    }
+
+    VoteCuffColor(file, reference) {
+        for sample in this.macro.LoadSamples(file) {
+            bitmap := sample.bitmap
+            palette := Map()
+            Loop Min(bitmap.h, 54) {
+                y := A_Index - 1
+                Loop Min(bitmap.w, 54) {
+                    color := bitmap.ColorAt(A_Index - 1, y)
+                    if ScreenBitmap.ColorsMatch(color, reference, 18)
+                        palette[color] := palette.Get(color, 0) + 1
+                }
+            }
+            best := 0, count := 0
+            for color, occurrences in palette
+                if occurrences > count
+                    best := color, count := occurrences
+            if count >= 20
+                return best
+        }
+        throw Error("Không thấy màu tay áo trong Resources\" file ".")
     }
 
     HighestVote(prefix, hwnd, client, cache, excluded, hand := false) {
@@ -1518,6 +1646,8 @@
             if !this.images.Has(condition.value)
                 throw Error("Chưa có Resources\" condition.value ".")
             found := this.RegionHasImage(condition.value, name, hwnd, client, cache)
+            if cache.Has("pending|seat-image|" condition.value "|" name)
+                return 0
             return found != !!this.IsNegated(condition) ? result : 0
         }
         text := this.ReadText(name, hwnd, client, cache)

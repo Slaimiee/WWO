@@ -276,6 +276,8 @@ class StudioBridgeTransport {
         r := this.rules
         tx := r.actions.tx
         kind := body["kind"]
+        if kind = "region"
+            return this.PreviewRegion(body["region"], hwnd, client, cache)
         if kind = "step" {
             index := body["row"]
             step := this.macro.steps[index]
@@ -358,6 +360,33 @@ class StudioBridgeTransport {
         detail := match && match.HasOwnProp("type") ? WolvesvilleJson.Dump(match) : ""
         return {type: "TEST_RESULT", matched: match ? WolvesvilleJson.True : WolvesvilleJson.False, message: (match ? "Đã khớp." : "Chưa khớp.")
             (detail ? " " detail : "") (text ? " OCR đọc: " SubStr(text, 1, 600) : "")}
+    }
+
+    PreviewRegion(name, hwnd, client, cache) {
+        area := this.rules.ScreenArea(name, client)
+        if !area
+            throw Error("Chọn một vùng đã lưu để xem trước.")
+        if !this.macro.background && !this.macro.OwnsArea(hwnd, area.x, area.y, area.w, area.h)
+            throw Error("Vùng đã chọn đang bị che.")
+        ratio := Min(1, 440 / area.w, 250 / area.h)
+        width := Max(1, Round(area.w * ratio)), height := Max(1, Round(area.h * ratio))
+        if this.macro.background {
+            frame := this.macro.BackgroundFrame(hwnd, client, cache)
+            image := ScreenBitmap.Copy(width, height, area.x - client.x, area.y - client.y, frame.handle, area.w, area.h)
+        } else
+            image := ScreenBitmap.Copy(width, height, area.x, area.y, 0, area.w, area.h)
+        pixels := image.Pixels()
+        chars := 0
+        ; CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF
+        if !DllCall("crypt32\CryptBinaryToStringW", "Ptr", pixels.Ptr, "UInt", pixels.Size, "UInt", 0x40000001,
+            "Ptr", 0, "UInt*", &chars, "Int")
+            throw OSError()
+        encoded := Buffer(chars * 2)
+        if !DllCall("crypt32\CryptBinaryToStringW", "Ptr", pixels.Ptr, "UInt", pixels.Size, "UInt", 0x40000001,
+            "Ptr", encoded.Ptr, "UInt*", &chars, "Int")
+            throw OSError()
+        return {type: "REGION_PREVIEW", region: name, width: width, height: height, pixels: StrGet(encoded.Ptr, "UTF-16"),
+            x: area.x - client.x, y: area.y - client.y, regionWidth: area.w, regionHeight: area.h}
     }
 
     AuthoringView(response) {

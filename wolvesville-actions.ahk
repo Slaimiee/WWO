@@ -427,6 +427,33 @@
 
     CanActivate(name) => this.CheckActivation(name, true, true)
 
+    WaitReason(name) {
+        Loop this.groups.Length + 1 {
+            if !name
+                return ""
+            index := this.Find(name)
+            if !index
+                return "Không tìm thấy nhóm " name
+            group := this.groups[index]
+            if !group.enabled || group.receiveMode = 4
+                return "Nhóm " group.name " đã tắt"
+            if group.receiveMode <= 2 && group.receives.Length {
+                missing := ""
+                count := 0
+                for signal in group.receives {
+                    if this.live.Has(signal)
+                        count += 1
+                    else
+                        missing .= (missing ? ", " : "") signal
+                }
+                if !count || (group.receiveMode = 2 && count < group.receives.Length)
+                    return "Nhóm " group.name (group.receiveMode = 2 ? " cần đủ tín hiệu " : " cần một trong các tín hiệu ") missing
+            }
+            name := group.parent
+        }
+        return "Quan hệ nhóm cha bị vòng lặp"
+    }
+
     CheckActivation(name, checkReceive, allowWaiting := false) {
         Loop this.groups.Length {
             if !name
