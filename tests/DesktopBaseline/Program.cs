@@ -1,0 +1,484 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using WolvesvilleStudio;
+
+namespace DesktopBaseline;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args is ["--fixture", .. var fixtureArguments])
+        {
+            Fixture.Run(fixtureArguments);
+            return 0;
+        }
+        if (args is ["--fixtures-only"])
+            return CheckFixtures();
+        if (args is ["--crash-host", var profile])
+        {
+            RunCrashHost(profile).GetAwaiter().GetResult();
+            return 0;
+        }
+        if (args.Length > 1)
+        {
+            Console.Error.WriteLine("Usage: DesktopBaseline [case-id | --fixtures-only]");
+            return 2;
+        }
+        return Run(args.FirstOrDefault()).GetAwaiter().GetResult();
+    }
+
+    private sealed record TestCase(string Id, string Initial, Func<Session, Task> Check,
+        bool Gate = false, bool HoldStart = false, bool Background = false, int Scale = 100);
+
+    private static TestCase[] Cases() =>
+    [
+        new("LP-01-play", "Play", async t => await t.Clicks("Play", "Custom", "Create", "Start")),
+        new("LP-01-custom", "Custom", async t => await t.Clicks("Custom", "Create", "Start")),
+        new("LP-01-create", "Create", async t => await t.Clicks("Create", "Start")),
+        new("LP-01-start", "Start", async t => await t.Clicks("Start")),
+        new("LP-01-results", "Continue", async t => await t.Clicks("Continue", "Play again", "OK")),
+        new("LP-02", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Phase("Discussion");
+            await t.Set("OK");
+            await t.Clicks("OK", "Start");
+        }),
+        new("LP-03", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.NoClicks(1300);
+            var premature = t.Log.Events.Any(item => item.Type == "EVENT_SCAN_PROGRESS"
+                && item.Scan?.Stage == "Trong trận");
+            await t.Set("Discussion");
+            await t.Phase("Discussion");
+            if (premature)
+                throw new InvalidOperationException("Studio đã báo Trong trận khi fixture còn loading.");
+        }, HoldStart: true),
+        new("TX-01", "Start", async t =>
+        {
+            await t.NoClicks(1800);
+            await t.Set("gate=1");
+            await t.Clicks("Start");
+            await Session.Wait(() => t.Log.Events.Any(item => item.Type == "EVENT_TX_UPDATE"
+                && item.Key == "Start-ready" && item.State == "active"), "Start-ready active");
+        }, Gate: true),
+        new("GAME-01", "Start", async t =>
+        {
+            await t.Clicks("Start", "discussion-target");
+            await t.Set("Missing timer");
+            await t.NoClicks(400);
+            await t.Set("Voting");
+            await t.Phase("Voting");
+            await t.Set("Continue");
+            await t.Clicks("Continue", "Play again", "OK", "Start");
+        }),
+        new("GAME-02", "Start", async t =>
+        {
+            await t.Clicks("Start", "discussion-target");
+            await t.Set("Voting");
+            await t.Clicks("slot2");
+        }),
+        new("GAME-02-hand", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await t.Set("Voting");
+            await t.Clicks("slot1");
+        }),
+        new("PIPE-01", "Start", async t =>
+        {
+            await t.Clicks("Start");
+            await Session.Wait(() => t.Log.Events.Any(item => item.Scan?.Stage == "Trong trận"), "in-match scan");
+            await t.Stop();
+            await t.NoClicks(300);
+        }),
+        new("CAP-01-base", "Custom", async t => await t.Clicks("Custom", "Create", "Start")),
+        new("CAP-01-scaled", "Custom", async t => await t.Clicks("Custom", "Create", "Start"), Scale: 75),
+        new("CAP-01-covered", "Custom", async t => await t.Clicks("Custom", "Create", "Start"), Background: true),
+        new("CAP-01-scaled-covered", "Custom", async t => await t.Clicks("Custom", "Create", "Start"),
+            Background: true, Scale: 75)
+    ];
+
+    private static async Task<int> Run(string? selected)
+    {
+        var cases = Cases().Where(c => selected is null || c.Id == selected || c.Id.StartsWith(selected + "-")).ToArray();
+        var checkCrash = selected is null or "PIPE-01" or "PIPE-01-crash";
+        if (cases.Length == 0 && !checkCrash)
+        {
+            Console.Error.WriteLine($"Unknown case: {selected}");
+            return 2;
+        }
+        var root = Path.Combine(Path.GetTempPath(), "WolvesvilleBaseline", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        Console.WriteLine($"Artifacts: {root}");
+        var failed = 0;
+        var launchBlocked = false;
+        foreach (var test in cases)
+        {
+            var profile = Path.Combine(root, test.Id);
+            CreateProfile(profile, test);
+            using var log = new TraceLog(profile);
+            try
+            {
+                await using var session = new Session(test, profile, log);
+                await session.Start();
+                await test.Check(session);
+                await session.Stop();
+                log.Write("pass", test.Id);
+                Console.WriteLine($"PASS {test.Id}");
+            }
+            catch (Exception error)
+            {
+                var blocked = !log.Connected;
+                log.Write(blocked ? "blocked" : "fail", error.ToString());
+                Console.WriteLine($"{(blocked ? "BLOCKED" : "FAIL")} {test.Id}: {error.Message}");
+                failed++;
+                if (blocked && error is System.ComponentModel.Win32Exception)
+                {
+                    launchBlocked = true;
+                    break;
+                }
+            }
+        }
+        if (checkCrash && !launchBlocked && !await CheckHostCrash(Path.Combine(root, "PIPE-01-crash")))
+            failed++;
+        return failed == 0 ? 0 : 1;
+    }
+
+    private static ProcessStartInfo LaunchSelf(params string[] args)
+    {
+        var launch = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        if (Path.GetFileNameWithoutExtension(launch.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            launch.ArgumentList.Add(typeof(Program).Assembly.Location);
+        foreach (var argument in args)
+            launch.ArgumentList.Add(argument);
+        return launch;
+    }
+
+    private static async Task RunCrashHost(string profile)
+    {
+        var test = Cases().Single(item => item.Id == "PIPE-01");
+        using var log = new TraceLog(profile);
+        await using var session = new Session(test, profile, log);
+        await session.Start();
+        await session.Clicks("Start");
+        var marker = Path.Combine(profile, "worker.pid");
+        await File.WriteAllTextAsync(marker + ".tmp", session.WorkerPid.ToString(CultureInfo.InvariantCulture));
+        File.Move(marker + ".tmp", marker);
+        await Task.Delay(Timeout.InfiniteTimeSpan);
+    }
+
+    private static async Task<bool> CheckHostCrash(string profile)
+    {
+        var test = Cases().Single(item => item.Id == "PIPE-01");
+        CreateProfile(profile, test);
+        using var host = Process.Start(LaunchSelf("--crash-host", profile))
+            ?? throw new IOException("Could not start isolated crash-test host.");
+        try
+        {
+            var marker = Path.Combine(profile, "worker.pid");
+            await Session.Wait(() => host.HasExited || File.Exists(marker), "worker PID from crash-test host");
+            if (host.HasExited)
+                throw new IOException($"Crash-test host exited early ({host.ExitCode}).");
+            using var engine = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(marker), CultureInfo.InvariantCulture));
+            var observed = Stopwatch.StartNew();
+            host.Kill();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await host.WaitForExitAsync(timeout.Token);
+            await engine.WaitForExitAsync(timeout.Token);
+            await File.WriteAllTextAsync(Path.Combine(profile, "result.json"),
+                JsonSerializer.Serialize(new { host = host.Id, worker = engine.Id, exitMs = observed.ElapsedMilliseconds }));
+            Console.WriteLine($"PASS PIPE-01-crash: worker {engine.Id} exited within {observed.ElapsedMilliseconds} ms");
+            return true;
+        }
+        catch (Exception error)
+        {
+            await File.WriteAllTextAsync(Path.Combine(profile, "result.json"),
+                JsonSerializer.Serialize(new { error = error.Message }));
+            Console.WriteLine($"FAIL PIPE-01-crash: {error.Message}");
+            return false;
+        }
+        finally
+        {
+            if (!host.HasExited)
+                host.Kill();
+            await host.WaitForExitAsync();
+        }
+    }
+
+    private static void CreateProfile(string profile, TestCase test)
+    {
+        var resources = Directory.CreateDirectory(Path.Combine(profile, "Resources")).FullName;
+        Fixture.WriteSamples(resources);
+        var regions = new Dictionary<string, object>();
+        void Add(string key, Rectangle area) => regions[key] = new { x = area.X, y = area.Y, w = area.Width, h = area.Height,
+            clientW = Fixture.ReferenceSize.Width, clientH = Fixture.ReferenceSize.Height };
+        Add("button", Rectangle.Inflate(Fixture.Primary, 12, 12));
+        Add("gate", Fixture.Gate);
+        Add("role", Fixture.Role);
+        Add("phase", Fixture.Phase);
+        Add("discussion-target", Fixture.KeyTarget);
+        for (var i = 0; i < Fixture.Slots.Length; i++)
+        {
+            Add($"slot{i + 1}", Fixture.Slots[i]);
+            Add($"vote{i + 1}", Fixture.VoteRegion(i));
+            Add($"hand{i + 1}", Fixture.HandRegion(i));
+        }
+        var setup = Fixture.Screens.Select((label, i) => new
+        {
+            label, file = Fixture.ResourceName(label), stage = i < 3 ? 1 : i == 3 ? 2 : 3,
+            source = 1, group = test.Gate && i == 3 ? "Start-child" : "", wait = 0,
+            region = "button", pattern = "", receive = test.Gate && i == 3 ? "Start-ready" : ""
+        });
+        object Group(string name, string parent, params string[] receives) => new
+        {
+            name, enabled = 1, parent, receives, receiveMode = receives.Length == 0 ? 3 : 2
+        };
+        object Transmit(string name, string region, string text) => new
+        {
+            name, owner = "", source = 1, region, value = Fixture.ResourceName(text), mode = 1, stop = ""
+        };
+        object Condition(int kind, string region, string value) => new { kind, region, value, enabled = 1, gate = "" };
+        object Rule(string name, string target, string group, params object[] conditions) => new
+        {
+            id = $"rule-{Guid.NewGuid():N}", name, mode = 1, target, after = "", once = 1, skill = 0,
+            opening = 0, exclude = 0, group, action = 1, enabled = 1, conditions
+        };
+        var rules = new List<object>();
+        if (test.Id is "GAME-01" or "GAME-02")
+            rules.Add(Rule("Discussion action", "discussion-target", "Wolf", Condition(6, "", "Discussion")));
+        if (test.Id == "GAME-02")
+            rules.Add(Rule("Vote highest", "auto", "", Condition(6, "", "Voting"), Condition(8, "vote*", "Voting")));
+        if (test.Id == "GAME-02-hand")
+            rules.Add(Rule("Vote highest hand", "auto", "", Condition(6, "", "Voting"), Condition(8, "hand*", "hand")));
+        var scenario = new
+        {
+            format = "studio-compat-2",
+            scan = new { interval = 200, tolerance = 8, phaseRegion = "phase", timeRegion = "", background = test.Background ? 1 : 0 },
+            regions, setup,
+            groups = new[] { Group("Start-parent", "", "Start-ready"), Group("Start-child", "Start-parent"), Group("Wolf", "", "Wolf-role") },
+            transmits = new[] { Transmit("Start-ready", "gate", "READY"), Transmit("Wolf-role", "role", "WOLF") },
+            rules
+        };
+        File.WriteAllText(Path.Combine(profile, "Wolvesville.Studio.json"),
+            JsonSerializer.Serialize(new { revision = 1, scenario }, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private static int CheckFixtures()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "WolvesvilleBaseline", Guid.NewGuid().ToString("N"));
+        foreach (var test in Cases())
+        {
+            var profile = Path.Combine(root, test.Id);
+            CreateProfile(profile, test);
+            var directory = Path.Combine(profile, "Resources");
+            foreach (var name in Fixture.Screens.Append("READY").Append("WOLF"))
+            {
+                using var sample = new Bitmap(Path.Combine(directory, Fixture.ResourceName(name)));
+                if (sample.Width <= 0 || sample.Height <= 0)
+                    throw new InvalidDataException(name);
+            }
+            var envelope = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(profile, "Wolvesville.Studio.json")))!;
+            var scenario = envelope["scenario"]!.AsObject();
+            ScenarioPrograms.ToStorage(ScenarioPrograms.ToRuntime(scenario));
+        }
+        Console.WriteLine($"Generated and parsed {Cases().Length} fixture profiles: {root}");
+        return 0;
+    }
+
+    private sealed class TraceLog : IDisposable
+    {
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private readonly StreamWriter writer;
+        internal bool Connected { get; set; }
+        internal ConcurrentQueue<ScenarioAdapter.RuntimeEvent> Events { get; } = new();
+
+        internal TraceLog(string directory) =>
+            writer = new StreamWriter(Path.Combine(directory, "trace.jsonl")) { AutoFlush = true };
+
+        internal void Write(string kind, object value)
+        {
+            lock (writer)
+                writer.WriteLine(JsonSerializer.Serialize(new { elapsedMs = clock.ElapsedMilliseconds, kind, value }));
+        }
+
+        internal void Receive(JsonElement item)
+        {
+            Write("pipe", item);
+            var type = item.GetProperty("type").GetString();
+            if (type is "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or
+                "EVENT_RECOGNITION_DIAGNOSTIC" or "EVENT_GROUP_UPDATE" or "EVENT_SCAN_PROGRESS")
+                Events.Enqueue(ScenarioAdapter.DecodeEvent(item));
+        }
+
+        public void Dispose()
+        {
+            lock (writer)
+                writer.Dispose();
+        }
+    }
+
+    private sealed class Session(TestCase test, string profile, TraceLog log) : IAsyncDisposable
+    {
+        private Process? fixture;
+        private PipeServerManager? worker;
+        private bool stopped;
+        private readonly ConcurrentQueue<string> clicks = new();
+        private readonly ConcurrentQueue<string> settings = new();
+        private readonly TaskCompletionSource<string> hwnd = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int observedClicks;
+        internal TraceLog Log => log;
+        internal int WorkerPid => EngineProcess(worker!).Id;
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "engine")]
+        private static extern ref Process EngineProcess(PipeServerManager manager);
+
+        internal async Task Start()
+        {
+            var title = $"Wolvesville Baseline {Guid.NewGuid():N}";
+            var launch = LaunchSelf("--fixture", title, test.Initial, test.Scale.ToString(),
+                test.HoldStart ? "1" : "0", "0");
+            launch.RedirectStandardInput = true;
+            launch.RedirectStandardOutput = true;
+            fixture = Process.Start(launch) ?? throw new IOException("Fixture did not start.");
+            fixture.OutputDataReceived += OnFixture;
+            fixture.BeginOutputReadLine();
+            var handle = await hwnd.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            worker = await PipeServerManager.StartAsync(profile);
+            worker.EventReceived += log.Receive;
+            log.Connected = true;
+            var view = await Control("refresh");
+            var windows = view.Where(row => row is ["row", "windows", _, ..]).ToArray();
+            var expectedHandle = $"0x{long.Parse(handle, CultureInfo.InvariantCulture):X}";
+            var row = Array.FindIndex(windows, candidate => candidate.Length >= 7
+                && candidate[4] == title && candidate[6] == expectedHandle) + 1;
+            if (row == 0)
+                throw new InvalidOperationException("Fixture HWND not found in Studio; no window was bound.");
+            var binding = (await Control("bind", row.ToString(CultureInfo.InvariantCulture)))
+                .Single(record => record[0] == "state")[5];
+            if (!binding.EndsWith($" {expectedHandle} — {title}", StringComparison.Ordinal))
+                throw new InvalidOperationException("Studio did not confirm the fixture binding; no macro was started.");
+            if (test.Background)
+                await Set("cover");
+            worker.GrantForeground();
+            await Control("start");
+        }
+
+        private void OnFixture(object sender, DataReceivedEventArgs args)
+        {
+            if (args.Data is null)
+                return;
+            using var document = JsonDocument.Parse(args.Data);
+            var item = document.RootElement;
+            log.Write("fixture", item);
+            var value = item.GetProperty("value").GetString()!;
+            switch (item.GetProperty("kind").GetString())
+            {
+                case "ready": hwnd.TrySetResult(value); break;
+                case "set": settings.Enqueue(value); break;
+                case "click": clicks.Enqueue(value); break;
+            }
+        }
+
+        private async Task<List<string[]>> Control(string action, string row = "0")
+        {
+            log.Write("command", new { action, row });
+            return await worker!.RequestAsync(new ScenarioAdapter.Request([["do", "control", action, row]]));
+        }
+
+        internal async Task Set(string state)
+        {
+            log.Write("set", state);
+            await fixture!.StandardInput.WriteLineAsync(state);
+            await fixture.StandardInput.FlushAsync();
+            await Wait(() => settings.TryDequeue(out var applied) && applied == state, $"fixture {state}");
+        }
+
+        internal async Task Clicks(params string[] expected)
+        {
+            foreach (var target in expected)
+            {
+                var index = observedClicks++;
+                await Wait(() => clicks.Count > index, $"click {target}");
+                var actual = clicks.ToArray()[index];
+                if (actual != target)
+                    throw new InvalidOperationException($"Click {index + 1}: expected {target}; got {actual}.");
+            }
+        }
+
+        internal async Task NoClicks(int milliseconds)
+        {
+            await Task.Delay(milliseconds);
+            if (clicks.Count != observedClicks)
+                throw new InvalidOperationException($"Unexpected click: {clicks.ToArray()[observedClicks]}.");
+        }
+
+        internal async Task Phase(string phase)
+        {
+            var end = Stopwatch.StartNew();
+            while (end.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                var state = (await worker!.RequestAsync(new ScenarioAdapter.Request([["state"]])))
+                    .Single(row => row[0] == "state");
+                var detail = state[4];
+                log.Write("phase-snapshot", detail);
+                if (detail.Contains("Timer " + phase, StringComparison.OrdinalIgnoreCase))
+                    return;
+                await Task.Delay(250);
+            }
+            throw new TimeoutException($"Timed out waiting for phase {phase}.");
+        }
+
+        internal static async Task Wait(Func<bool> condition, string description)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                while (!condition())
+                    await Task.Delay(50, timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException($"Timed out waiting for {description}.");
+            }
+        }
+
+        internal async Task Stop()
+        {
+            if (stopped)
+                return;
+            await Control("stop");
+            await Wait(() => log.Events.Any(item => item.Type == "EVENT_RUN_STATE" && item.State == "idle"),
+                "runtime idle");
+            stopped = true;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (worker is not null)
+            {
+                worker.EventReceived -= log.Receive;
+                worker.Dispose();
+            }
+            if (fixture is not null)
+            {
+                fixture.StandardInput.Close();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try { await fixture.WaitForExitAsync(timeout.Token); }
+                catch (OperationCanceledException)
+                {
+                    if (!fixture.HasExited)
+                        fixture.Kill();
+                    await fixture.WaitForExitAsync();
+                }
+                fixture.WaitForExit();
+                fixture.Dispose();
+            }
+        }
+    }
+}
