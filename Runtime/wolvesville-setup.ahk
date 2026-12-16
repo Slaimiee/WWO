@@ -1,7 +1,7 @@
-﻿class WolvesvilleSetup {
+class WolvesvilleSetup {
     __New(macro) {
         this.macro := macro
-        this.path := A_ScriptDir "\Wolvesville-setup.ini"
+        this.path := LegacyConfigPath("Wolvesville-setup.ini")
         this.editor := 0
         this.stages := ["Vào phòng", "Bắt đầu trận", "Sau trận", "Xác nhận về phòng", "Dấu hiệu màn chính", "Bước nhóm"]
         this.steps := []
@@ -17,48 +17,9 @@
         this.Load()
     }
 
-    Load() {
-        if this.macro.manager.studio && EnvGet("WOLVESVILLE_STUDIO_JSON") = "1"
-            return
-        count := IniRead(this.path, "Steps", "Count", "")
-        if count = ""
-            return
-        this.steps := []
-        Loop Min(100, Max(0, Integer(count))) {
-            section := "Step" A_Index
-            this.steps.Push({label: IniRead(this.path, section, "Label", section),
-                file: IniRead(this.path, section, "File", ""),
-                stage: Max(1, Min(6, Integer(IniRead(this.path, section, "Stage", "1")))),
-                source: Max(1, Min(3, Integer(IniRead(this.path, section, "Source", "1")))),
-                group: IniRead(this.path, section, "Group",
-                    IniRead(this.path, section, "Enabled", "1") = "0" ? "Bước tạm tắt" : ""),
-                wait: Integer(IniRead(this.path, section, "Wait", "0")),
-                region: IniRead(this.path, section, "Region", ""),
-                pattern: IniRead(this.path, section, "Pattern", ""), receive: IniRead(this.path, section, "Receive", "")})
-        }
-    }
+    Load() => WolvesvilleLegacyIni.LoadSetup(this)
 
-    Save(steps) {
-        if this.macro.manager.studio {
-            this.steps := this.macro.steps := steps
-            return
-        }
-        temp := this.path ".tmp"
-        try {
-            FileOpen(temp, "w", "UTF-16").Close()
-            IniWrite(steps.Length, temp, "Steps", "Count")
-            for index, step in steps {
-                for key in ["Label", "File", "Stage", "Source", "Group", "Wait", "Region", "Pattern"]
-                    IniWrite(step.%StrLower(key)%, temp, "Step" index, key)
-                IniWrite(this.ReceiveName(step), temp, "Step" index, "Receive")
-            }
-            FileMove(temp, this.path, true)
-        } finally {
-            if FileExist(temp)
-                FileDelete(temp)
-        }
-        this.steps := this.macro.steps := steps
-    }
+    Save(steps) => this.steps := this.macro.steps := steps
 
     AddControls(panel) {
         panel.AddButton("x30 y330 w105", "+ Bước").OnEvent("Click", (*) => this.Edit(0))

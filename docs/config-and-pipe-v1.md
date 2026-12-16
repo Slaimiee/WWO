@@ -10,7 +10,7 @@
 | **Thiết kế Kịch bản** | Kho linh kiện, bàn làm việc và thuộc tính nhanh. Kéo tín hiệu vào khe của nhóm để thêm Receive. Chọn tên khối lệnh để đưa tham số sang cột phải. |
 | **Chạy & Giám sát** | Bắt đầu, tạm ngưng, kết thúc, đèn nhóm/tín hiệu và nhật ký. Bắt đầu kiểm tra vùng và ảnh. Chụp ngay mở lớp khoanh vùng. Sau khi lưu thành công, Studio kiểm tra lại danh sách và chạy khi các mục còn thiếu đã được bổ sung. |
 
-Runtime chỉ tạo cửa sổ cho lớp phủ chụp vùng. `wolvesville-authoring-state.ahk` giữ trạng thái tương thích của trình biên tập trong RAM. Không có form Windows cho mô hình này.
+Runtime chỉ tạo cửa sổ cho lớp phủ chụp vùng. `Runtime/WorkerState.ahk` giữ trạng thái trình biên tập trong RAM.
 
 JSON Lines sử dụng `GET_AUTHORING_VIEW` với tên trang và `EDIT_AUTHORING_ITEM` với tên trang, hành động, chỉ số và object trường. Phản hồi `AUTHORING_VIEW` phiên bản 1 chứa `revision`, `runId` và danh sách bản ghi `kind`, `id`, `fields`. Các nhóm trường có tên dùng chung cho các trang. Studio đọc trạng thái phiên và Giám sát từ các trường có tên. Một số điều khiển WPF tạo hàng hiển thị từ bản ghi ngay trong trình biên tập. Kịch bản chạy qua `SYNC_CONFIG`. Studio kiểm tra ACK `SYNCED` có đúng revision trước khi gửi `CMD_START`. `EVENT_GROUP_UPDATE` báo thay đổi trạng thái nhóm cùng các sự kiện tín hiệu và khối.
 
@@ -71,17 +71,21 @@ flowchart LR
     Assets -->|Thumbnail và danh sách ảnh| Window
     Assets -->|Ảnh xem trước trên thẻ| Workspace
     Recording -->|Tạo vùng, bước hoặc luật từ bản ghi| Window
-    Pipe["Pipe server<br/>PipeServerManager.cs"]
-    Window -->|Gửi lệnh| Pipe
+    Pipe["Pipe server và Job Object<br/>Studio/PipeServerManager.cs"]
+    Storage["Hồ sơ JSON và Resources"]
+    Window -->|Mở worker và gửi lệnh| Pipe
+    Pipe <-->|Nạp và lưu hồ sơ| Storage
     Pipe -.->|Giải mã sự kiện chạy| Adapter
     Pipe -.->|Khung ghi và trạng thái ghi| Recording
-    Pipe -->|JSON Lines| Bridge["Studio bridge<br/>StudioBridge.ahk"]
+    Pipe -->|SYNC_CONFIG, lệnh và heartbeat| Bridge["Studio bridge<br/>Runtime/StudioBridge.ahk"]
+    Pipe -->|Tạo pipe trước, rồi khởi chạy| Binary["AutoHotkey v2<br/>Runtime/AutoHotkey64.exe trong bản portable"]
     subgraph AHK["Automation runtime · AutoHotkey"]
-        Engine["Điểm khởi chạy<br/>wolvesville-studio-engine.ahk"] --> Automation["Scenario engine<br/>wolvesville.ahk"]
-        Engine --> Bridge
+        Engine["Điểm khởi chạy<br/>Runtime/wolvesville-studio-engine.ahk"] --> Automation["Scenario engine<br/>Runtime/wolvesville.ahk"]
+        Automation -->|Khởi tạo sau khi tạo engine| Bridge
         Bridge -->|Điều phối lệnh chạy| Automation
-        Automation -->|Khởi tạo trạng thái trong RAM| Compat["Authoring state<br/>wolvesville-authoring-state.ahk"]
+        Automation -->|Khởi tạo trạng thái trong RAM| Compat["Worker state<br/>Runtime/WorkerState.ahk"]
         Bridge <-->|Đọc và sửa cấu hình| Compat
+        Ini["INI cũ<br/>Runtime/Legacy/IniMigration.ahk"] -->|Chỉ nạp trước lần lưu JSON đầu| Compat
         Bridge -->|Mã hóa và đọc JSON Lines| Json["JSON support<br/>wolvesville-json.ahk"]
         Automation --> Setup["Set up và luồng phòng"]
         Automation -->|Quét và xét luật| Rules["Scenario rules<br/>wolvesville-rules.ahk"]
@@ -92,14 +96,25 @@ flowchart LR
         Rules --> Programs["Thực thi block và Expression"]
         Rules --> Capture
         Setup --> Capture
+        Automation -->|Bắt gặp Continue| Reports["Ảnh và kết quả trận<br/>Runtime/MatchReports.ahk"]
+        Reports --> Capture
+        Reports -.->|MATCH_OVERVIEW và MATCH_REPORT_READY| Bridge
     end
+    Binary --> Engine
     Signals -.->|Transmit| Bridge
     Programs -.->|Block| Bridge
     Automation -.->|Trạng thái phiên| Bridge
     Bridge -.->|Sự kiện JSON Lines| Pipe
+    Reports -->|PNG và manifest| Spool["Hàng đợi báo cáo cục bộ"]
+    Pipe -.->|Pha phiên, kết quả và nhắc có ảnh mới| Overview["Tổng quan phiên<br/>Studio/SessionOverview.cs"]
+    Overview -->|Tin định kỳ và phiên gián đoạn| Spool
+    Spool --> Queue["Gửi và thử lại<br/>Studio/DiscordReportQueue.cs"]
+    Queue -->|HTTPS| Discord["Discord Incoming Webhook"]
 ```
 
 WPF là giao diện chính. Engine AHK chỉ khởi động với phiên pipe do Studio tạo, ẩn biểu tượng khay và thoát nếu mở file AHK riêng. Bridge dùng đối tượng trạng thái trong RAM để tiếp tục hỗ trợ các trình biên tập hiện có. Lớp phủ chọn vùng trên cửa sổ game vẫn mở khi được yêu cầu.
+
+Studio mở Named Pipe trước khi chạy AutoHotkey, kiểm tra PID từ `HELLO` rồi đồng bộ kịch bản. Hồ sơ JSON thuộc WPF. Module INI chỉ đọc khi chuyển hồ sơ lần đầu. Discord nhận HTTP từ hàng đợi WPF, nằm ngoài vòng quét của AHK.
 
 Nhấn **F1** hoặc **? Hướng dẫn** để soi chức năng. Nút **Xem lại hướng dẫn** mở ba bài có vùng đánh dấu. Trong **Khối macro → Nhóm và tín hiệu**, nút **+ Tạo kịch bản mẫu có chú thích** thêm một Transmit OCR, một nhóm nhận, một luật và hai khối Nếu/Log để minh họa. Mẫu chỉ ghi trạng thái.
 

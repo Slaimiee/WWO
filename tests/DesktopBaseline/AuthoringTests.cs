@@ -10,6 +10,31 @@ internal static partial class Program
     private const string FixtureBlock = "block-60fca917a51b4b908adc3609a58f9ae8";
     private const string FixtureBranch = "block-860425e757a1459480de92bb6e5b2383";
 
+    private static async Task CheckLegacyImport()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "WolvesvilleLegacy-" + Guid.NewGuid().ToString("N"))).FullName;
+        var setup = Path.Combine(root, "Wolvesville-setup.ini");
+        var rules = Path.Combine(root, "Wolvesville.ini");
+        await File.WriteAllTextAsync(setup, "[Steps]\nCount=1\n[Step1]\nLabel=Legacy fixture\nSource=2\nPattern=^Play$\n");
+        await File.WriteAllTextAsync(rules, "[Groups]\nCount=0\nInterval=247\n[Rules]\nCount=0\n");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        async Task<JsonElement> StartAndRead()
+        {
+            using var worker = await PipeServerManager.StartAsync(root);
+            var ack = await worker.SendAsync("READ_CONFIG", new { }, timeout.Token);
+            return ack.GetProperty("config").Clone();
+        }
+        var first = await StartAndRead();
+        AuthoringAssert(first.GetRawText().Contains("Legacy fixture", StringComparison.Ordinal)
+            && first.GetProperty("scan").GetProperty("interval").GetInt32() == 247, "nhập bước và khoảng quét từ INI");
+        AuthoringAssert(File.Exists(Path.Combine(root, ScenarioProfileArchive.ProfileFile))
+            && (await File.ReadAllTextAsync(setup)).Contains("Legacy fixture", StringComparison.Ordinal), "tạo JSON và giữ INI gốc");
+        await File.WriteAllTextAsync(rules, "[Groups]\nCount=0\nInterval=invalid\n");
+        var second = await StartAndRead();
+        AuthoringAssert(JsonElement.DeepEquals(first, second), "mở lại JSON dù INI cũ có lỗi");
+        Console.WriteLine("PASS LEGACY-01: migration, source preservation and JSON-only reopen.");
+    }
+
     private static object AuthoringRule() => new
     {
         id = FixtureRule, name = "Luật thử cấu trúc", mode = 1, target = "discussion-target", after = "", once = 1,
@@ -123,9 +148,7 @@ internal static partial class Program
 
     private static void CheckProfileArchive(string profile)
     {
-        var workspace = new DirectoryInfo(AppContext.BaseDirectory);
-        while (workspace is not null && !File.Exists(Path.Combine(workspace.FullName, "wolvesville-studio-engine.ahk")))
-            workspace = workspace.Parent;
+        var workspace = PipeServerManager.FindProjectRoot();
         AuthoringAssert(workspace is not null, "tìm được bộ ảnh mẫu gốc");
 
         var representative = new[] { "Resources/other_vote.png", "Resources/Variants/vote/1.png", "Resources/VoteDigits/2.png" };
@@ -133,7 +156,7 @@ internal static partial class Program
         {
             var destination = Path.Combine(profile, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(Path.Combine(workspace!.FullName, relative), destination);
+            File.Copy(Path.Combine(workspace!, relative), destination);
         }
         var directory = Path.GetDirectoryName(profile)!;
         var zip = Path.Combine(directory, "typed-profile.zip");

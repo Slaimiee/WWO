@@ -11,7 +11,7 @@ public partial class MainWindow
 
     private async Task ConnectProfile(string? directory = null)
     {
-        var worker = await PipeServerManager.StartAsync(directory, MatchReportDirectory);
+        var worker = await PipeServerManager.StartAsync(directory, matchReportDirectory);
         if (reportSettings.Enabled)
         {
             try { await ConfigureReports(worker, true); }
@@ -34,19 +34,25 @@ public partial class MainWindow
         selectedProfile = directory;
         worker.EventReceived += message => Dispatcher.BeginInvoke(async () =>
         {
-            if (connection != worker)
+            if (closing || connection != worker)
                 return;
-            if (message.GetProperty("type").GetString() == "EVENT_MATCH_REPORT_READY")
+            var type = message.GetProperty("type").GetString();
+            if (type is "EVENT_MATCH_OVERVIEW" or "EVENT_RUN_STATE")
+                ObserveOverview(message);
+            if (type == "EVENT_MATCH_OVERVIEW")
+                return;
+            if (type == "EVENT_MATCH_REPORT_READY")
                 WakeReportQueue();
-            else if (message.GetProperty("type").GetString() is "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED")
+            else if (type is "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED")
                 await HandleRecordingEvent(message);
             else
                 ApplyWorkspaceEvent(ScenarioAdapter.DecodeEvent(message));
         });
         worker.Disconnected += () => Dispatcher.BeginInvoke(() =>
         {
-            if (connection != worker)
+            if (closing || connection != worker)
                 return;
+            TrackOverview(overview.LeaveForRecovery);
             RestoreAfterRecording();
             ClearWorkspaceFeedback();
         });
@@ -94,9 +100,10 @@ public partial class MainWindow
             path = null;
         if (connection is not null && string.Equals(path, selectedProfile, StringComparison.OrdinalIgnoreCase))
             return;
-        if (path is not null && !File.Exists(Path.Combine(path, ScenarioProfileArchive.ProfileFile)) && Directory.EnumerateFileSystemEntries(path).Any())
+        if (path is not null && !File.Exists(Path.Combine(path, ScenarioProfileArchive.ProfileFile))
+            && !PipeServerManager.HasLegacyProfile(path) && Directory.EnumerateFileSystemEntries(path).Any())
         {
-            ShowNotice("Chọn một thư mục trống hoặc thư mục đã có hồ sơ Wolvesville.", error: true);
+            ShowNotice("Chọn thư mục trống hoặc thư mục có hồ sơ Wolvesville JSON hay INI.", error: true);
             return;
         }
         var previous = connection;

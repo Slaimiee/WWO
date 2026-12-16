@@ -134,13 +134,41 @@ Bản WPF build đạt. `REPORT-01-match` và `REPORT-02-mid-match` xác nhận 
 
 Chạy lại các ca dùng hồ sơ và Resources hiện tại sau Bước 6. Cả hai ca nhận diện kết quả, luật Sói và chat, thẻ vai, couple, Voting bằng mẫu và Voting bằng ảnh người dùng gửi đều đạt trên cửa sổ giả lập.
 
+<a id="step-7"></a>
+
+### Step 7 — P1 · Báo cáo tổng quan phiên macro qua Discord
+
+Đã chốt ngày 2026-12-16. Studio xếp hàng báo cáo tổng quan dạng chữ cho phiên hiện tại sau mỗi **N phút macro thực chạy**. N mặc định là **30 phút**. Trong **Báo cáo → Tổng quan phiên định kỳ**, người dùng có thể nhập và lưu một số nguyên dương. Mỗi lần đổi N, Studio tính mốc tiếp theo từ lúc lưu cài đặt. Báo cáo ảnh sau trận tiếp tục theo luồng hiện có. Bắt đầu phiên mới đặt lại bộ đếm. Khi worker xác nhận **Kết thúc**, lịch định kỳ của phiên dừng.
+
+| Chỉ số | Cách tính đã chốt |
+| --- | --- |
+| Thời gian | Hiện cả thời gian macro thực chạy, thời gian tạm ngưng và tổng thời gian phiên theo `HH:mm:ss`. Thời gian thực chạy gồm chờ phòng, trong trận và chuyển màn hình. Tổng thời gian phiên bằng thời gian thực chạy cộng thời gian tạm ngưng. |
+| Tổng số trận đã tham gia | Tăng một lần cho mỗi trận worker xác nhận đã vào, kể cả khi bắt đầu macro giữa trận. Nếu dừng giữa trận, trận đó vẫn được tính. Nút Start, màn hình phòng và màn hình kết quả của trận đã kết thúc đứng ngoài mốc xác nhận vào trận. |
+| Victory và Defeat | Đọc tiêu đề kết quả của chính người chơi trước Continue. Ưu tiên mẫu ảnh theo vùng đã cấu hình và dùng OCR tiêu đề khi cần. Một trận chỉ được ghi một kết quả. Nếu tiêu đề chưa xác định hoặc phiên dừng giữa trận, chỉ tăng tổng trận đã tham gia. |
+| Chưa rõ kết quả | Tổng trận đã tham gia trừ Victory và Defeat. Bao gồm trận đang diễn ra tại thời điểm xuất báo cáo. |
+| Tỷ lệ thắng | Victory chia cho tổng Victory và Defeat. Hiện **Chưa đủ dữ liệu** nếu cả hai bằng 0. |
+
+1. **Ghi nhận theo phiên và trận.** Dùng trạng thái phiên từ `EVENT_RUN_STATE`, mốc xác nhận vào trận và mã riêng cho từng trận. Dùng đồng hồ đơn điệu để tính thời lượng. Ghi nhận kết quả từ vùng tiêu đề trước Continue với thời gian quét giới hạn. Nếu ảnh báo cáo chụp lỗi, số liệu đã nhận diện được vẫn dùng cho tổng kết. Lưu mốc và số liệu cục bộ khi có thay đổi để khôi phục phiên bị gián đoạn.
+2. **Gửi báo cáo định kỳ và khôi phục phiên gián đoạn.** Xếp hàng một bản chụp số liệu theo mã phiên và mốc gửi. Bộ hẹn giờ dừng khi macro tạm ngưng và tiếp tục đếm khi chạy lại. Nếu Studio hoặc worker thoát đột ngột, lần mở Studio tiếp theo xếp hàng một tổng kết **Phiên gián đoạn** theo số liệu gần nhất đã lưu. Dùng lại hàng đợi Discord, chính sách thử lại và biên nhận hiện có. Quét màn hình và bấm Continue tiếp tục trong lúc gửi. Mỗi lần gửi lại dùng số liệu của thời điểm tạo tin.
+3. **Kiểm thử trước khi gửi thật.** Xác nhận mặc định 30 phút, lưu khoảng tùy chỉnh, đổi khoảng giữa phiên và tạm ngưng. Dựng phiên có một Victory, một Defeat và một trận chưa rõ kết quả. Kỳ vọng tổng 3 trận, Victory 1, Defeat 1, chưa rõ 1 và tỷ lệ thắng 50%. Kiểm phiên có 0 trận đã rõ kết quả, màn hình kết quả xuất hiện lặp, Studio mở lại sau gián đoạn và mất mạng lúc bấm Continue. Dùng máy chủ HTTP giả lập để đối chiếu số liệu từng tin, dữ liệu giữ nguyên khi thử lại và biên nhận chặn gửi lại sau khi đã xác nhận.
+
+Tính năng đã triển khai trong mục **Báo cáo** của Studio. Tên vùng kết quả ưu tiên `result-title` và dùng `result` đã có khi hồ sơ thiếu vùng riêng. Có thể dùng mẫu `victory.png`, `defeat.png` hoặc chữ đúng trên tiêu đề. Hàng đợi hỗ trợ cả ảnh sau trận và tin tổng quan dạng chữ.
+
+### Kiểm chứng độ trễ và giao diện Studio
+
+Trace trước khi sửa cho thấy lượt đầu dò tên hồng mất khoảng 3,2 giây. Sau khi chia việc dò tên theo lượt, cả tám ca dùng Resources đạt. Mười hai lần chạy trên ảnh Voting do người dùng cung cấp đều bấm đúng ô sau 1.006–1.721 ms kể từ khi màn hình chuyển sang Voting. Lượt quét dài nhất đo được trong loạt đó là 953 ms. Đây là số đo trên cửa sổ giả lập.
+
+**Chạy & Giám sát** hiển thị thời gian lượt quét và cảnh báo khi vượt 2 giây. Tab **Tiến độ quét** cho xem số đo chụp nền, OCR pha, tín hiệu, dò nút sau trận, xét luật, quét ô Voting và gửi thao tác. Giao diện chính có sidebar thu gọn. Kịch bản có bốn mục Luồng phòng, Nhóm, Tín hiệu và Luật. Giám sát có Trực tiếp, Tiến độ quét và Nhật ký. Discord nằm trên trang Báo cáo riêng.
+
 ## Điều kiện duyệt
 
 Bước 1 đã được duyệt. Bước 2–3 dùng số đo của Bước 1 để xác định phạm vi sửa. Bước 4 và Bước 6 thực hiện sau khi tín hiệu và mốc trạng thái đã ổn định. Bước 5 triển khai theo từng màn hình, sau khi có hồi quy nhập/xuất và giám sát. Mọi bước ưu tiên thay đổi nhỏ và kiểm lại các hành vi đã chạy tốt.
 
+Bước 7 đã triển khai và có kiểm thử AHK với cửa sổ giả lập, kiểm thử WPF trên hồ sơ tạm và kiểm thử hàng đợi qua máy chủ HTTP cục bộ.
+
 ## Lệnh ECC sau khi duyệt
 
-`ecc:plan-orchestrate` ánh xạ 6 bước thành 5 lệnh có phạm vi và 1 bước cần chạy thủ công. Chạy từng bước khi đã đạt tiêu chí của các bước phụ thuộc.
+`ecc:plan-orchestrate` ánh xạ 7 bước thành 6 lệnh có phạm vi và 1 bước cần chạy thủ công. Chạy từng bước khi đã đạt tiêu chí của các bước phụ thuộc.
 
 | Bước | Nhóm công việc | Lệnh |
 | --- | --- | --- |
@@ -150,6 +178,7 @@ Bước 1 đã được duyệt. Bước 2–3 dùng số đo của Bước 1 đ
 | 4 | Thay đổi tính năng | `/orch-change-feature` |
 | 5 | Tái cấu trúc | `/orch-refine-code` |
 | 6 | Tính năng mới | `/orch-add-feature` |
+| 7 | Tính năng mới | `/orch-add-feature` |
 
 ```text
 /orch-fix-defect "[Plan: docs/KE-HOACH-MACRO-AHK.md#step-2] Sửa vòng đời luồng phòng để hành động theo màn hình đã xác nhận và Receive đang bật. Acceptance: Bắt đầu từ giữa hoặc cuối luồng và tự về phòng đều nhận ra đúng bước. Continue hủy việc trong trận. Start chỉ chuyển khi nhận diện được giao diện trong trận."
@@ -157,4 +186,5 @@ Bước 1 đã được duyệt. Bước 2–3 dùng số đo của Bước 1 đ
 /orch-change-feature "[Plan: docs/KE-HOACH-MACRO-AHK.md#step-4] Làm rõ tiến độ quét và lý do từng luật hoặc bước chờ ngay trong ba tab hiện tại. Acceptance: Chỉ được đúng nhóm, tín hiệu hoặc vùng gây chờ. Trạng thái và log tồn tại khi đổi tab. Nút chạy thử phân biệt xem trước và thao tác thật."
 /orch-refine-code "[Plan: docs/KE-HOACH-MACRO-AHK.md#step-5] Chuyển từng màn hình authoring sang DTO có ID ổn định qua ScenarioAdapter. Acceptance: Hồ sơ cũ mở được và nhập xuất đúng tham chiếu. Worker xác nhận revision trước khi chạy. Đối chiếu từng màn hình trước khi gỡ đường truyền cũ."
 /orch-add-feature "[Plan: docs/KE-HOACH-MACRO-AHK.md#step-6] Thêm báo cáo Discord bằng PNG toàn cửa sổ game gồm chat trước Continue, thời gian chờ, trong trận và vai. Acceptance: Một trận tạo một việc gửi. Continue chạy khi mất mạng, hàng đợi mở lại vẫn thử trong 24 giờ và xóa ảnh khi gửi xong. URL nằm trong kho thông tin xác thực cục bộ."
+/orch-add-feature "[Plan: docs/KE-HOACH-MACRO-AHK.md#step-7] Thêm báo cáo tổng quan Discord mỗi N phút macro thực chạy, mặc định 30 và chỉnh được trong Studio. Báo cáo gồm ba mốc thời gian, tổng trận, Victory, Defeat, chưa rõ kết quả và tỷ lệ thắng. Acceptance: Đếm mỗi trận một lần, khôi phục tổng kết phiên gián đoạn và thử lại gửi nền bằng số liệu đã chụp."
 ```

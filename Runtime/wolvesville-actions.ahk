@@ -1,4 +1,4 @@
-﻿class WolvesvilleActions {
+class WolvesvilleActions {
     __New(rules) {
         this.rules := rules
         this.macro := rules.macro
@@ -10,39 +10,7 @@
         this.ClearLive()
     }
 
-    Load() {
-        if this.macro.manager.studio && EnvGet("WOLVESVILLE_STUDIO_JSON") = "1" {
-            this.hasConfig := true
-            return
-        }
-        path := this.rules.path
-        count := IniRead(path, "Groups", "Count", "")
-        this.hasConfig := count != ""
-        this.phaseRegion := IniRead(path, "Groups", "PhaseRegion", "phase")
-        this.timeRegion := IniRead(path, "Groups", "TimeRegion", "timer")
-        this.macro.interval := Integer(IniRead(path, "Groups", "Interval", "450"))
-        this.macro.tolerance := Integer(IniRead(path, "Groups", "Tolerance", "8"))
-        this.macro.background := IniRead(path, "Groups", "Background", "0") = "1"
-        this.tx.Load(path)
-        this.groups := []
-        legacy := IniRead(path, "Transmit", "Count", "") = ""
-        if !this.hasConfig {
-            for pair in [["In-match", ""], ["Xạ thủ", "Gunner | Xạ thủ"],
-                ["Mục sư", "Priest | Mục sư | Linh mục"], ["Sói", "Werewolf | Sói | Ma sói"]]
-                this.LoadGroup(pair[1], 1, "", "", 1, pair[2], "role")
-            return
-        }
-        roleRegion := IniRead(path, "Groups", "RoleRegion", "role")
-        Loop Min(100, Max(0, Integer(count))) {
-            section := "Group" A_Index
-            roles := legacy ? IniRead(path, section, "Roles", "") : ""
-            this.LoadGroup(IniRead(path, section, "Name", section),
-                Integer(IniRead(path, section, "Enabled", "1")), IniRead(path, section, "Parent", ""),
-                IniRead(path, section, "Receives", IniRead(path, section, "Gate", "")),
-                Integer(IniRead(path, section, "ReceiveMode", "1")), roles, roleRegion,
-                Integer(IniRead(path, section, "RoomStage", "0")))
-        }
-    }
+    Load() => WolvesvilleLegacyIni.LoadActions(this)
 
     LoadGroup(name, enabled, parent, selected, mode, legacyRoles, roleRegion, roomStage := 0) {
         receives := selected ? StrSplit(selected, "|") : []
@@ -66,26 +34,6 @@
             if step.group = "Bước tạm tắt" && !this.Find(step.group)
                 this.LoadGroup(step.group, 0, "", "", 1, "", "")
         }
-    }
-
-    Write(path) {
-        IniWrite(this.groups.Length, path, "Groups", "Count")
-        IniWrite(this.phaseRegion, path, "Groups", "PhaseRegion")
-        IniWrite(this.timeRegion, path, "Groups", "TimeRegion")
-        IniWrite(this.macro.interval, path, "Groups", "Interval")
-        IniWrite(this.macro.tolerance, path, "Groups", "Tolerance")
-        IniWrite(this.macro.background ? 1 : 0, path, "Groups", "Background")
-        for index, group in this.groups {
-            section := "Group" index
-            for key in ["Name", "Enabled", "Parent", "ReceiveMode"]
-                IniWrite(group.%StrLower(key)%, path, section, key)
-            IniWrite(this.RoomStage(group), path, section, "RoomStage")
-            names := ""
-            for signal in group.receives
-                names .= (names ? "|" : "") signal
-            IniWrite(names, path, section, "Receives")
-        }
-        this.tx.Write(path)
     }
 
     Names() {
@@ -280,7 +228,6 @@
             }
             this.groups := groups
             this.tx.items := items
-            this.rules.Save(updated)
             this.rules.rules := updated
             this.Refresh()
             this.Select(0)
@@ -324,7 +271,6 @@
             this.tx.items := this.ReassignMembers(oldItems, "owner", name, "")
             this.groups := groups
             this.macro.setup.Save(steps)
-            this.rules.Save(rules)
         } catch as err {
             this.groups := oldGroups
             this.tx.items := oldItems
@@ -369,7 +315,6 @@
         this.macro.tolerance := Integer(tolerance)
         this.macro.background := !!this.background.Value
         try {
-            this.rules.Save()
             this.macro.UpdateControls()
             this.status.Text := "Đã lưu thiết lập quét Transmit."
         } catch as err {

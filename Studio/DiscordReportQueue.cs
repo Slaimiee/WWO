@@ -15,9 +15,12 @@ internal sealed class DiscordReportQueue(string root, HttpClient http, Action<st
     private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly TimeProvider clock = time ?? TimeProvider.System;
+    private Uri? heldEndpoint;
+    private DateTimeOffset holdUntil;
+    internal const string UserAgent = "DiscordBot (https://discord.com, 1.0) WolvesvilleStudio/1.0";
 
     private sealed record Report(string? Id, long CapturedAtUnixMs, long? LobbyMs, long? MatchMs,
-        string? InitialRole, string? FinalRole);
+        string? InitialRole, string? FinalRole, SessionOverview? Overview);
     private sealed record Retry(int Attempts, long NotBeforeUnixMs);
     private sealed record Receipt(string MessageId);
     private sealed record RateLimit(long NotBeforeUnixMs);
@@ -98,7 +101,9 @@ internal sealed class DiscordReportQueue(string root, HttpClient http, Action<st
             File.Delete(retryPath);
             return;
         }
-        if (webhook is null || report is null || !validReport || !File.Exists(image))
+        if (webhook is null || report is null || !validReport
+            || (report.Overview is null && !File.Exists(image))
+            || (webhook == heldEndpoint && now < holdUntil))
             return;
         if (File.Exists(rateLimitPath))
         {
@@ -108,19 +113,11 @@ internal sealed class DiscordReportQueue(string root, HttpClient http, Action<st
             File.Delete(rateLimitPath);
         }
 
-        // Validate the producer's PNG before including it in a request.
-        await using var file = new FileStream(image, FileMode.Open, FileAccess.Read, FileShare.Read,
-            bufferSize: 8192, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        if (file.Length < PngSignature.Length || file.Length > 25L * 1024 * 1024)
-            return;
-        var header = new byte[PngSignature.Length];
-        await file.ReadExactlyAsync(header, token).ConfigureAwait(false);
-        if (!header.AsSpan().SequenceEqual(PngSignature))
-            return;
-        file.Position = 0;
-
         var retry = await ReadStateAsync<Retry>(retryPath, token).ConfigureAwait(false);
         if (retry is not null && retry.NotBeforeUnixMs > now.ToUnixTimeMilliseconds())
+            return;
+        await using var file = report.Overview is null ? await OpenImageAsync(image, token).ConfigureAwait(false) : null;
+        if (report.Overview is null && file is null)
             return;
         var attempts = Math.Clamp(retry?.Attempts ?? 0, 0, 20) + 1;
         var fallbackDelay = TimeSpan.FromSeconds(Math.Min(900, 5 * (1 << Math.Min(attempts, 8))));
@@ -132,17 +129,11 @@ internal sealed class DiscordReportQueue(string root, HttpClient http, Action<st
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            using var form = new MultipartFormDataContent();
-            form.Add(new StringContent(JsonSerializer.Serialize(new
+            using var request = new HttpRequestMessage(HttpMethod.Post, WithWait(webhook))
             {
-                content = FormatReport(report),
-                allowed_mentions = new { parse = Array.Empty<string>() },
-                attachments = new[] { new { id = 0, filename = "ket-qua.png" } }
-            }), Encoding.UTF8, "application/json"), "payload_json");
-            var photo = new StreamContent(file);
-            photo.Headers.ContentType = new MediaTypeHeaderValue("image/png");
-            form.Add(photo, "files[0]", "ket-qua.png");
-            using var request = new HttpRequestMessage(HttpMethod.Post, WithWait(webhook)) { Content = form };
+                Content = CreateContent(report, file)
+            };
+            request.Headers.UserAgent.ParseAdd(UserAgent);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
@@ -152,11 +143,24 @@ internal sealed class DiscordReportQueue(string root, HttpClient http, Action<st
                 await WriteAsync(rateLimitPath, new RateLimit(notBefore), CancellationToken.None).ConfigureAwait(false);
                 await WriteAsync(retryPath, new Retry(attempts, notBefore), CancellationToken.None)
                     .ConfigureAwait(false);
+                notice(DescribeStatus(response.StatusCode));
                 return;
             }
             if (!response.IsSuccessStatusCode)
             {
-                notice($"Discord chưa nhận báo cáo (HTTP {(int)response.StatusCode}). Sẽ thử lại.");
+                var message = DescribeStatus(response.StatusCode);
+                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.NotFound)
+                {
+                    heldEndpoint = webhook;
+                    holdUntil = DateTimeOffset.MaxValue;
+                    notice(message);
+                }
+                else if (response.StatusCode == HttpStatusCode.Forbidden)
+                    HoldDelivery(webhook, TimeSpan.FromMinutes(5), message);
+                else if ((int)response.StatusCode >= 500)
+                    HoldDelivery(webhook, fallbackDelay, message);
+                else
+                    notice(message);
                 return;
             }
             // Discord wait=true returns the posted message. A missing ID leaves delivery ambiguous.
@@ -174,20 +178,112 @@ internal sealed class DiscordReportQueue(string root, HttpClient http, Action<st
             // The receipt outlives the PNG so the item cannot be resent after a restart.
             await WriteAsync(sentPath, new Receipt(messageId), CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or JsonException
-            || error is OperationCanceledException && !token.IsCancellationRequested)
+        catch (HttpRequestException error)
+        {
+            HoldDelivery(webhook, MaxNetworkDelay(fallbackDelay), DescribeNetwork(error));
+            return;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            HoldDelivery(webhook, MaxNetworkDelay(fallbackDelay),
+                "Hết thời gian chờ Discord. Studio giữ báo cáo và sẽ thử lại. Nếu Discord đã nhận, lần thử lại có thể tạo tin trùng.");
+            return;
+        }
+        catch (Exception error) when (error is IOException or JsonException)
         {
             ReportAmbiguous();
             return;
         }
-        await file.DisposeAsync().ConfigureAwait(false);
+        if (file is not null)
+            await file.DisposeAsync().ConfigureAwait(false);
         File.Delete(image);
         File.Delete(retryPath);
-        notice("Đã gửi báo cáo trận tới Discord.");
+        notice(report.Overview is null ? "Đã gửi báo cáo trận tới Discord." : "Đã gửi tổng quan phiên tới Discord.");
+    }
+
+    private async Task<FileStream?> OpenImageAsync(string image, CancellationToken token)
+    {
+        var file = new FileStream(image, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 8192, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        try
+        {
+            if (file.Length is < 8 or > 25L * 1024 * 1024)
+                notice("Kích thước ảnh báo cáo không hợp lệ hoặc vượt 25 MB.");
+            else
+            {
+                var header = new byte[PngSignature.Length];
+                await file.ReadExactlyAsync(header, token).ConfigureAwait(false);
+                if (header.AsSpan().SequenceEqual(PngSignature))
+                {
+                    file.Position = 0;
+                    return file;
+                }
+                notice("Ảnh báo cáo không đọc được dưới dạng PNG.");
+            }
+        }
+        catch
+        {
+            await file.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+        await file.DisposeAsync().ConfigureAwait(false);
+        return null;
+    }
+
+    private static HttpContent CreateContent(Report report, FileStream? image)
+    {
+        if (image is null)
+            return new StringContent(JsonSerializer.Serialize(new
+            {
+                content = report.Overview!.Format(),
+                allowed_mentions = new { parse = Array.Empty<string>() }
+            }), Encoding.UTF8, "application/json");
+
+        var form = new MultipartFormDataContent();
+        form.Add(new StringContent(JsonSerializer.Serialize(new
+        {
+            content = FormatReport(report),
+            allowed_mentions = new { parse = Array.Empty<string>() },
+            attachments = new[] { new { id = 0, filename = "ket-qua.png" } }
+        }), Encoding.UTF8, "application/json"), "payload_json");
+        var photo = new StreamContent(image);
+        photo.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        form.Add(photo, "files[0]", "ket-qua.png");
+        return form;
     }
 
     private void ReportAmbiguous() =>
-        notice("Chưa xác nhận Discord đã nhận báo cáo. Nếu Discord đã nhận ảnh, lần thử lại có thể tạo tin trùng.");
+        notice("Chưa xác nhận Discord đã nhận báo cáo. Nếu Discord đã nhận, lần thử lại có thể tạo tin trùng.");
+
+    private void HoldDelivery(Uri endpoint, TimeSpan delay, string message)
+    {
+        heldEndpoint = endpoint;
+        holdUntil = clock.GetUtcNow() + delay;
+        notice(message);
+    }
+
+    private static TimeSpan MaxNetworkDelay(TimeSpan delay) =>
+        delay < TimeSpan.FromSeconds(30) ? TimeSpan.FromSeconds(30) : delay;
+
+    internal static string DescribeNetwork(HttpRequestException error) => error.HttpRequestError switch
+    {
+        HttpRequestError.NameResolutionError => "DNS không phân giải được Discord. Studio giữ báo cáo và sẽ thử lại.",
+        HttpRequestError.ConnectionError or HttpRequestError.ProxyTunnelError =>
+            "Không kết nối được Discord. Studio giữ báo cáo và sẽ thử lại.",
+        HttpRequestError.SecureConnectionError =>
+            "Kết nối HTTPS tới Discord thất bại. Studio giữ báo cáo và sẽ thử lại.",
+        _ => "Kết nối Discord bị gián đoạn. Studio giữ báo cáo và sẽ thử lại. Nếu Discord đã nhận, lần thử lại có thể tạo tin trùng."
+    };
+
+    internal static string DescribeStatus(HttpStatusCode status) => status switch
+    {
+        HttpStatusCode.Unauthorized or HttpStatusCode.NotFound =>
+            $"Discord không nhận ra webhook (HTTP {(int)status}). Kiểm tra URL đã lưu hoặc thay webhook.",
+        HttpStatusCode.Forbidden => "Discord từ chối truy cập webhook (HTTP 403). Kiểm tra kênh và URL đã lưu.",
+        HttpStatusCode.TooManyRequests => "Discord đang giới hạn yêu cầu (HTTP 429). Studio sẽ thử lại sau.",
+        HttpStatusCode.RequestEntityTooLarge => "Discord từ chối vì ảnh vượt giới hạn tải lên (HTTP 413).",
+        _ => $"Discord chưa nhận báo cáo (HTTP {(int)status}). Studio giữ báo cáo và sẽ thử lại."
+    };
 
     private async Task<TimeSpan> ReadRetryDelayAsync(HttpResponseMessage response, TimeSpan fallback, CancellationToken token)
     {

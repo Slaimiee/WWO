@@ -322,10 +322,10 @@
 
     ReadLines(image, checkpoint) => this.FinishLines(this.StartLines(image), checkpoint)
 
-    StartLines(image, lane := 0, pixelsOverride := 0) {
+    StartLines(image, lane := 0, pixelsOverride := 0, engineOverride := 0) {
         if lane && lane > this.batchEngines.Length
             this.batchEngines.Push(this.CreateEngine())
-        engine := lane ? this.batchEngines[lane] : this.engine
+        engine := engineOverride ? engineOverride : lane ? this.batchEngines[lane] : this.engine
         byteCount := image.w * image.h * 4
         pointer := pixels := 0
         ComCall(6, this.buffers, "UInt", byteCount, "Ptr*", &pointer)

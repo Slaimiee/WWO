@@ -384,6 +384,17 @@
     {
       "type": "object", "additionalProperties": false, "required": ["v","type","sessionId","seq","body"],
       "properties": {
+        "v": {"const":1}, "type": {"const":"EVENT_MATCH_OVERVIEW"}, "sessionId": {"$ref":"#/$defs/token"},
+        "seq": {"$ref":"#/$defs/seq"},
+        "body": {"type":"object","additionalProperties":false,"required":["revision","runId","matchId","result"],
+          "properties":{"revision":{"$ref":"#/$defs/revision"},"runId":{"$ref":"#/$defs/token"},
+            "matchId":{"$ref":"#/$defs/token"},"result":{"enum":["joined","victory","defeat"]}}
+        }
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false, "required": ["v","type","sessionId","seq","body"],
+      "properties": {
         "v": {"const":1}, "type": {"const":"EVENT_MATCH_REPORT_READY"}, "sessionId": {"$ref":"#/$defs/token"},
         "seq": {"$ref":"#/$defs/seq"},
         "body": {"type":"object","additionalProperties":false,"required":["revision","runId","reportId"],
@@ -409,6 +420,9 @@
           "properties":{
             "revision":{"$ref":"#/$defs/revision"}, "runId":{"$ref":"#/$defs/token"}, "stage":{"type":"string"},
             "focus":{"type":"string"}, "finished":{"type":"boolean"}, "lastStep":{"type":"string"},
+            "elapsedMs":{"type":"integer","minimum":0},
+            "phase":{"type":"string"},
+            "timings":{"type":"object","additionalProperties":{"type":"integer","minimum":0}},
             "items":{"type":"object","additionalProperties":{"$ref":"#/$defs/scanItem"}}
           }
         }
@@ -443,7 +457,8 @@
       "type":"object", "additionalProperties":false, "required":["kind","name","state","detail","group"],
       "properties":{
         "kind":{"enum":["flow","groupStep","rule","signal"]}, "name":{"type":"string"},
-        "state":{"type":"string"}, "detail":{"type":"string"}, "group":{"type":"string"}
+        "state":{"type":"string"}, "detail":{"type":"string"}, "group":{"type":"string"},
+        "pendingMs":{"type":"integer","minimum":0}
       }
     },
     "regionPreview": {

@@ -5,7 +5,26 @@
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13"
         UseLayoutRounding="True" SnapsToDevicePixels="True" Background="{StaticResource Canvas}">
     <Grid x:Name="StudioRoot">
-        <Grid Margin="28,18,28,16">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Border x:Name="Sidebar" Width="208" Background="{StaticResource Card}"
+                BorderBrush="{StaticResource Border}" BorderThickness="0,0,1,0" Padding="12,14">
+            <DockPanel LastChildFill="True">
+                <Button x:Name="SidebarToggle" DockPanel.Dock="Top" Style="{StaticResource NavButton}"
+                        ToolTip="Thu gọn thanh điều hướng" AutomationProperties.Name="Thu gọn thanh điều hướng"
+                        HorizontalContentAlignment="Left" Margin="0,0,0,18">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE700;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="SidebarTitle" Text="Wolvesville Studio" Margin="10,0,0,0"
+                                   FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <StackPanel x:Name="Navigation" KeyboardNavigation.DirectionalNavigation="Contained"/>
+            </DockPanel>
+        </Border>
+        <Grid Grid.Column="1" Margin="22,18,22,16">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
@@ -18,9 +37,9 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <WrapPanel x:Name="Navigation" Margin="0,0,8,10"/>
-                    <TextBlock x:Name="Heading" FontSize="30" FontWeight="Bold" Text="Kết nối &amp; Thu mẫu"/>
-                    <TextBlock x:Name="Description" Foreground="{StaticResource Muted}" Margin="0,4,18,0"/>
+                    <TextBlock x:Name="Heading" FontSize="26" FontWeight="SemiBold" Text="Kết nối &amp; Thư viện"
+                               TextWrapping="Wrap"/>
+                    <TextBlock x:Name="Description" Foreground="{StaticResource Muted}" Margin="0,4,18,0" TextWrapping="Wrap"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
                 <ToggleButton x:Name="HelpModeButton" Content="? Hướng dẫn" Padding="8,5" Margin="0,5,9,0"
@@ -42,6 +61,6 @@
             <Grid x:Name="ProgramPane" Grid.Row="2" Visibility="Collapsed"/>
             <TextBlock x:Name="StatusLine" Grid.Row="3" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
         </Grid>
-        <Canvas x:Name="TourLayer" Panel.ZIndex="10" Visibility="Collapsed" Background="Transparent"/>
+        <Canvas x:Name="TourLayer" Grid.ColumnSpan="2" Panel.ZIndex="10" Visibility="Collapsed" Background="Transparent"/>
     </Grid>
 </Window>

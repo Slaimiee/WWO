@@ -22,7 +22,7 @@ class WolvesvilleRecorder {
         if !WinWaitActive(this.hwnd, , 2)
             throw Error("Không thể đưa cửa sổ đích ra trước.")
         this.id := SubStr(WolvesvillePrograms.NewId("record"), 8)
-        this.folder := A_ScriptDir "\Recordings\" this.id
+        this.folder := ProfileDirectory() "\Recordings\" this.id
         DirCreate(this.folder)
         this.started := A_TickCount
         this.down := 0
@@ -187,7 +187,7 @@ class WolvesvilleRecorder {
         item := this.pending.RemoveAt(1)
         index := this.frames.Length + 1
         relative := Format("Recordings/{}/frame_{:03}.png", this.id, index)
-        path := A_ScriptDir "\" StrReplace(relative, "/", "\")
+        path := ProfileDirectory() "\" StrReplace(relative, "/", "\")
         try {
             item.frame.image.SavePng(path)
             client := item.frame.client
@@ -231,7 +231,7 @@ class WolvesvilleRecorder {
         if this.active
             throw Error("Dừng ghi trước khi dọn bản ghi.")
         for frame in this.frames
-            try FileDelete(A_ScriptDir "\" StrReplace(frame.imagePath, "/", "\"))
+            try FileDelete(ProfileDirectory() "\" StrReplace(frame.imagePath, "/", "\"))
         this.frames := []
         if this.HasOwnProp("folder")
             try DirDelete(this.folder)
@@ -254,7 +254,7 @@ class WolvesvilleRecorder {
                 throw Error("Tọa độ vùng phải là số nguyên.")
         if x < 0 || y < 0 || w < 1 || h < 1 || x + w > frame.clientW || y + h > frame.clientH
             throw Error("Vùng chọn nằm ngoài khung hình.")
-        source := ScreenBitmap.FromHandle(LoadPicture(A_ScriptDir "\" StrReplace(frame.imagePath, "/", "\")))
+        source := ScreenBitmap.FromHandle(LoadPicture(ProfileDirectory() "\" StrReplace(frame.imagePath, "/", "\")))
         if source.w != frame.clientW || source.h != frame.clientH
             throw Error("Kích thước ảnh ghi không còn khớp.")
         rect := {x:x, y:y, w:w, h:h, clientW:frame.clientW, clientH:frame.clientH}
@@ -422,7 +422,6 @@ class WolvesvilleRecorder {
             r.actions.Refresh()
             r.actions.tx.Refresh()
         }
-        r.Save()
         return {type:"RECORD_IMPORTED", name:name, component:component}
     }
 }

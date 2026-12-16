@@ -5,7 +5,8 @@
 #Include %A_LineFile%\..\wolvesville-ocr.ahk
 #Include %A_LineFile%\..\wolvesville-actions.ahk
 #Include %A_LineFile%\..\wolvesville-setup.ahk
-#Include %A_LineFile%\..\wolvesville-authoring-state.ahk
+#Include %A_LineFile%\..\WorkerState.ahk
+#Include %A_LineFile%\..\Legacy\IniMigration.ahk
 #Include %A_LineFile%\..\wolvesville-transmit.ahk
 #Include %A_LineFile%\..\wolvesville-program.ahk
 #Include %A_LineFile%\..\wolvesville-expressions.ahk
@@ -13,7 +14,7 @@
 #Include %A_LineFile%\..\StudioBridge.ahk
 #Include %A_LineFile%\..\Recorder.ahk
 #Include %A_LineFile%\..\MatchReports.ahk
-#Include *i %A_LineFile%\..\Lib\FindText.ahk
+#Include *i %A_LineFile%\..\..\Lib\FindText.ahk
 #Include %A_LineFile%\..\wolvesville-studio-bridge.ahk
 
 if A_ScriptName != "wolvesville-studio-engine.ahk" || A_Args.Length != 2
@@ -25,6 +26,18 @@ CoordMode("Mouse", "Screen")
 InstallMouseHook()
 manager := WolvesvilleWindows()
 studioBridge := WolvesvilleStudioBridge(manager, A_Args[1], manager.studioPid)
+
+ProfileDirectory() {
+    root := EnvGet("WOLVESVILLE_PROFILE")
+    return root != "" ? root : A_ScriptDir "\.."
+}
+
+LegacyConfigPath(name) {
+    original := ProfileDirectory() "\" name
+    if !FileExist(original) && EnvGet("WOLVESVILLE_LEGACY_DEFAULTS") = "1"
+        return A_ScriptDir "\Legacy\" name
+    return original
+}
 
 #HotIf IsSet(manager) && manager.macro.state != "idle"
 F8::manager.macro.Pause()
@@ -315,13 +328,14 @@ class WolvesvilleMacro {
     __New(manager) {
         this.manager := manager
         resources := this.manager.studio ? EnvGet("WOLVESVILLE_RESOURCES") : ""
-        this.resources := resources != "" ? resources : A_ScriptDir "\Resources"
+        this.resources := resources != "" ? resources : ProfileDirectory() "\Resources"
         this.setup := WolvesvilleSetup(this)
         this.steps := this.setup.steps
         this.state := "idle"
         this.scanning := false
         this.stopRequested := false
         this.matchInputCheckAt := 0
+        this.pendingScanSince := Map()
         this.setup.templates := Map()
         this.capture := 0
         this.interval := 450
@@ -342,7 +356,7 @@ class WolvesvilleMacro {
         this.startButton := gui.AddButton("x30 y467 w112", "Bắt đầu")
         this.pauseButton := gui.AddButton("x+8 yp w132", "Tạm ngưng (F8)")
         this.stopButton := gui.AddButton("x+8 yp w132", "Kết thúc (F9)")
-        this.message := gui.AddText("x30 y508 w779 r2", "Sau khi khóa cửa sổ, đi lần lượt từ Vùng và ảnh đến Điều kiện.")
+        this.message := gui.AddText("x30 y508 w779 r2", "Khóa cửa sổ trong Kết nối & Thư viện, rồi kiểm tra Kịch bản.")
         this.liveStatus := gui.AddText("x30 y547 w779 r2", "")
         this.startButton.OnEvent("Click", ObjBindMethod(this, "Start"))
         this.pauseButton.OnEvent("Click", ObjBindMethod(this, "Pause"))
@@ -477,6 +491,7 @@ class WolvesvilleMacro {
             SetTimer(this.poll, 0)
             SetTimer(this.startCheck, 0)
             this.state := "paused"
+            this.pendingScanSince.Clear()
             this.match := 0
             this.homeMatch := 0
             if this.startPending {
@@ -502,8 +517,10 @@ class WolvesvilleMacro {
         SetTimer(this.poll, 0)
         SetTimer(this.startCheck, 0)
         this.state := "idle"
+        this.pendingScanSince.Clear()
         this.previousImageScan := 0
         this.setup.templates := Map()
+        this.reports.Reset()
         this.rules.Release()
         this.liveStatus.Text := ""
         this.message.Text := message
@@ -541,6 +558,8 @@ class WolvesvilleMacro {
         this.lastScanYield := A_TickCount
         this.currentImageScan := 0
         this.scanItems := Map()
+        this.scanStartedAt := A_TickCount
+        this.scanTimings := Map()
         this.scanFocus := ""
         this.scanStage := "Luồng phòng"
         this.lastScanReportAt := 0
@@ -567,7 +586,13 @@ class WolvesvilleMacro {
         if !this.scanning
             return
         key := kind "/" id
-        this.scanItems[key] := {kind: kind, name: name, state: state, detail: detail, group: group}
+        now := A_TickCount
+        if state = "pending" && !this.pendingScanSince.Has(key)
+            this.pendingScanSince[key] := now
+        else if state != "pending" && state != "scanning" && this.pendingScanSince.Has(key)
+            this.pendingScanSince.Delete(key)
+        pendingMs := now - this.pendingScanSince.Get(key, now)
+        this.scanItems[key] := {kind: kind, name: name, state: state, detail: detail, group: group, pendingMs: pendingMs}
         if state = "scanning" {
             this.scanFocus := key
             this.PublishScanProgress()
@@ -580,8 +605,23 @@ class WolvesvilleMacro {
         if !IsSet(studioBridge) || (!finished && this.lastScanReportAt && A_TickCount - this.lastScanReportAt < 180)
             return
         this.lastScanReportAt := A_TickCount
+        if finished {
+            for key in this.pendingScanSince.Clone() {
+                item := this.scanItems.Get(key, 0)
+                if !item || item.state != "pending"
+                    this.pendingScanSince.Delete(key)
+            }
+        }
+        elapsed := A_TickCount - this.scanStartedAt
+        phase := InStr(this.scanStage, "Trong trận") = 1 ? this.rules.actions.clock.phase : ""
         studioBridge.PublishScan({stage: this.scanStage, focus: finished ? "" : this.scanFocus,
-            finished: WolvesvilleJson.Bool(finished), lastStep: this.scanLastStep, items: this.scanItems})
+            finished: WolvesvilleJson.Bool(finished), lastStep: this.scanLastStep, items: this.scanItems,
+            elapsedMs: elapsed, timings: this.scanTimings, phase: phase})
+    }
+
+    RecordScanTime(stage, start) {
+        if this.scanning
+            this.scanTimings[stage] := this.scanTimings.Get(stage, 0) + A_TickCount - start
     }
 
     ScanFrame() {
@@ -623,13 +663,20 @@ class WolvesvilleMacro {
         if inMatch {
             checkedAt := A_TickCount
             result := this.FindMatchExit(hwnd, area, client, cache)
+            this.RecordScanTime("exitCheck", checkedAt)
             priorityExit := !!result
             if !result {
+                phaseStarted := A_TickCount
                 this.rules.actions.Update(hwnd, client, cache)
+                this.RecordScanTime("phaseOcr", phaseStarted)
                 clock := this.rules.actions.clock
                 if clock.phase && clock.time != 0 {
+                    signalStarted := A_TickCount
                     this.rules.RefreshSignals(hwnd, client, cache, this.setup.MatchSignals(), true)
+                    this.RecordScanTime("signals", signalStarted)
+                    exitStarted := A_TickCount
                     result := this.FindMatchExit(hwnd, area, client, cache, true)
+                    this.RecordScanTime("exitCheck", exitStarted)
                     priorityExit := !!result
                     ; ClickTarget rechecks the live result screen before sending input.
                     if !result
@@ -736,7 +783,7 @@ class WolvesvilleMacro {
             this.message.Text := "Đã thấy Start Game. Đang chờ 1,5 giây trước khi bấm."
             return
         }
-        reportCaptured := this.reports.BeforeContinue(step, hwnd, client)
+        reportCaptured := this.reports.BeforeContinue(step, hwnd, client, cache)
         try clicked := step.wait || this.setup.ClickMatch(step, hwnd, client, found)
         finally {
             if reportCaptured
@@ -858,13 +905,17 @@ class WolvesvilleMacro {
     }
 
     RunMatchActions(hwnd, client, cache, checkedAt) {
+        this.matchInputCheckAt := checkedAt
+        started := A_TickCount
+        try this.rules.RunFrame(hwnd, client, cache)
+        finally {
+            this.matchInputCheckAt := 0
+            this.RecordScanTime("rules", started)
+        }
         if this.rules.actions.clock.phase {
             this.reports.Match(false)
             this.reports.ObserveRole(hwnd, client, cache)
         }
-        this.matchInputCheckAt := checkedAt
-        try this.rules.RunFrame(hwnd, client, cache)
-        finally this.matchInputCheckAt := 0
     }
 
     ConfirmStarted(hwnd, area, client, cache) {
@@ -1153,7 +1204,9 @@ class WolvesvilleMacro {
         if WinGetMinMax(hwnd) = -1
             throw Error("Hãy khôi phục cửa sổ đã thu nhỏ trước khi chạy ngầm.")
         if !cache.Has("backgroundFrame") {
+            started := A_TickCount
             frame := ScreenBitmap.Copy(client.w, client.h, 0, 0, 0, 0, 0, hwnd)
+            this.RecordScanTime("capture", started)
             first := frame.ColorAt(0, 0)
             if first = 0 && frame.IsFlat(first)
                 throw Error("Cửa sổ trả về ảnh trống khi quét ngầm. Hãy thử khôi phục cửa sổ hoặc dùng chế độ quét thường.")

@@ -1,4 +1,4 @@
-﻿class WolvesvilleWorkerState {
+class WolvesvilleWorkerState {
     AddTab3(options, values) => WorkerField("choice", values, 1)
     AddListView(options, columns) => WorkerField("table", [])
     AddListBox(options, items) => WorkerField("choice", items)
@@ -336,7 +336,6 @@ class WolvesvilleLibrary {
         regions := this.macro.rules.regions
         area := regions.Delete(name)
         try {
-            this.macro.rules.Save()
             this.name.Value := ""
             this.Report("Đã xóa vùng " name ". Có thể dùng lại tên này khi vẽ vùng mới.")
         } catch as err {

@@ -9,6 +9,7 @@ internal sealed class Fixture : Form
     internal static readonly Rectangle Primary = new(240, 110, 240, 55);
     internal static readonly Rectangle Gate = new(18, 16, 100, 36);
     internal static readonly Rectangle ReportRole = new(530, 70, 155, 46);
+    internal static readonly Rectangle ReportTitle = new(225, 34, 270, 58);
     internal static readonly Point ReportMarker = new(28, 455);
     internal static readonly Rectangle StopGate = new(550, 16, 100, 36);
     internal static readonly Rectangle Role = new(18, 66, 110, 38);
@@ -36,6 +37,7 @@ internal sealed class Fixture : Form
     private Form? cover;
     private string screen;
     private bool gate;
+    private string reportOutcome = "Victory";
 
     private Fixture(string title, string initial, int sizePercent, bool holdStart, bool gate, AssetScene? assetScene)
     {
@@ -107,6 +109,8 @@ internal sealed class Fixture : Form
                     seconds = int.Parse(command.AsSpan(8));
                 else if (command.StartsWith("role=", StringComparison.Ordinal))
                     reportRole = command[5..];
+                else if (command.StartsWith("outcome=", StringComparison.Ordinal))
+                    reportOutcome = command[8..];
                 else if (command == "hold-continue")
                     holdContinue = true;
                 else
@@ -204,6 +208,8 @@ internal sealed class Fixture : Form
             g.FillRectangle(Brushes.DeepSkyBlue, ReportMarker.X, ReportMarker.Y, 12, 12);
             if (screen is "Discussion" or "Voting")
                 DrawLabel(g, ReportRole, reportRole, 28);
+            if (screen == "Continue")
+                DrawLabel(g, ReportTitle, reportOutcome, 32);
         }
         if (screen is "Discussion" or "Voting" or "Missing timer")
         {

@@ -68,7 +68,118 @@ internal static partial class Program
             "báo cáo thiếu dữ liệu hiển thị không xác định cho từng mục");
         ReportAssert(notices.All(note => !note.Contains("private-fixture-token", StringComparison.Ordinal)),
             "thông báo không lộ URL bí mật");
-        Console.WriteLine("PASS REPORT-QUEUE: webhook URL validation, multipart PNG, 429, restart, deduplication, uncertain delivery, 24h expiry.");
+        await CheckReportBacklog(root, clock, server.Endpoint, token);
+        await CheckSessionOverview(Path.Combine(root, "overview-check"), clock, http, token);
+        Console.WriteLine("PASS REPORT-QUEUE: webhook validation, multipart PNG, 429, restart, backoff, deduplication, 24h expiry.");
+    }
+
+    private static async Task CheckSessionOverview(string root, ReportTestClock clock, HttpClient http, CancellationToken token)
+    {
+        var run = Guid.NewGuid().ToString("N");
+        var one = Guid.NewGuid().ToString("N");
+        var two = Guid.NewGuid().ToString("N");
+        var three = Guid.NewGuid().ToString("N");
+        using var server = new ReportHttpServer();
+        using (var journal = new SessionOverviewJournal(root, clock))
+        {
+            journal.LoadInterval();
+            ReportAssert(journal.IntervalMinutes == 30, "mặc định gửi tổng quan sau 30 phút thực chạy");
+            journal.ObserveRun(run, "running");
+            foreach (var match in new[] { one, one, two, three })
+                journal.ObserveMatch(run, match, "joined");
+            journal.ObserveMatch(run, one, "victory");
+            journal.ObserveMatch(run, one, "defeat");
+            journal.ObserveMatch(run, two, "defeat");
+            clock.Advance(TimeSpan.FromSeconds(30));
+            journal.ObserveRun(run, "paused");
+            clock.Advance(TimeSpan.FromMinutes(2));
+            ReportAssert(!journal.Tick(), "tạm ngưng dừng đồng hồ gửi");
+            journal.ObserveRun(run, "running");
+            journal.SetInterval(1);
+            clock.Advance(TimeSpan.FromSeconds(59));
+            ReportAssert(!journal.Tick(), "đổi khoảng gửi tính lại từ lúc lưu");
+            clock.Advance(TimeSpan.FromSeconds(1));
+            ReportAssert(journal.Tick(), "đến hạn tạo tổng quan");
+            using var openBeside = new SessionOverviewJournal(root, clock);
+            ReportAssert(!openBeside.RecoverInterrupted(), "bản Studio khác không thu hồi phiên còn mở");
+        }
+
+        using (var restored = new SessionOverviewJournal(root, clock))
+        {
+            restored.LoadInterval();
+            ReportAssert(restored.IntervalMinutes == 1, "khoảng gửi còn sau khi mở lại");
+            clock.Advance(TimeSpan.FromMinutes(10));
+            ReportAssert(restored.RecoverInterrupted() && !restored.RecoverInterrupted(), "chỉ tạo một báo cáo gián đoạn");
+        }
+
+        var queue = new DiscordReportQueue(root, http, _ => { }, clock);
+        var rejected = server.Receive(503, "", token);
+        await queue.PumpAsync(server.Endpoint, token);
+        var firstAttempt = await rejected;
+        ReportAssert(!server.HasWaitingConnection, "lỗi tổng quan giữ khoảng chờ cho cả hàng đợi");
+        clock.Advance(TimeSpan.FromSeconds(10));
+        async Task<ReportHttpRequest[]> ReceivePair()
+        {
+            var first = server.Receive(200, """{"id":"12345678"}""", token);
+            var second = server.Receive(200, """{"id":"12345679"}""", token);
+            await queue.PumpAsync(server.Endpoint, token);
+            return [await first, await second];
+        }
+        var received = await ReceivePair();
+        ReportAssert(received.Any(request => request.Bytes.AsSpan().SequenceEqual(firstAttempt.Bytes)),
+            "thử lại tổng quan giữ nguyên dữ liệu gửi");
+        var contents = received.Select(request =>
+        {
+            ReportAssert(request.Headers.Contains("application/json", StringComparison.OrdinalIgnoreCase)
+                && !request.Headers.Contains("multipart/form-data", StringComparison.OrdinalIgnoreCase), "tổng quan gửi dạng chữ");
+            using var payload = JsonDocument.Parse(request.Bytes);
+            return payload.RootElement.GetProperty("content").GetString()!;
+        }).ToArray();
+        ReportAssert(contents.Count(item => item.Contains("Phiên gián đoạn", StringComparison.Ordinal)) == 1,
+            "một tin có nhãn phiên gián đoạn");
+        foreach (var item in contents)
+            ReportAssert(item.Contains("00:01:30", StringComparison.Ordinal) && item.Contains("00:02:00", StringComparison.Ordinal)
+                && item.Contains("00:03:30", StringComparison.Ordinal) && item.Contains("Đã tham gia 3", StringComparison.Ordinal)
+                && item.Contains("Victory 1 · Defeat 1 · Chưa rõ kết quả 1", StringComparison.Ordinal)
+                && item.Contains("50,0", StringComparison.Ordinal), "giữ đúng thời gian, trận và tỷ lệ sau khi mở lại");
+        await queue.PumpAsync(server.Endpoint, token);
+        ReportAssert(!server.HasWaitingConnection, "gửi tổng quan có biên nhận chống gửi lại");
+    }
+
+    private static async Task CheckReportBacklog(string root, ReportTestClock clock, Uri endpoint, CancellationToken token)
+    {
+        var first = WriteQueuedMatch(root, clock.GetUtcNow());
+        var second = WriteQueuedMatch(root, clock.GetUtcNow());
+        var notices = new List<string>();
+        using var handler = new OfflineWebhook();
+        using var client = new HttpClient(handler);
+        var queue = new DiscordReportQueue(root, client, notices.Add, clock);
+        await queue.PumpAsync(endpoint, token);
+        await queue.PumpAsync(endpoint, token);
+        ReportAssert(handler.Attempts == 1 && notices.Count == 1 && notices[0].Contains("DNS", StringComparison.Ordinal),
+            "mất DNS chỉ thử một lần cho cả hàng đợi và báo đúng nguyên nhân");
+        ReportAssert(File.Exists(Path.Combine(first, "image.png")) && File.Exists(Path.Combine(second, "image.png"))
+            && notices.All(note => !note.Contains("private-fixture-token", StringComparison.Ordinal)),
+            "mất mạng vẫn giữ ảnh và che URL trong thông báo");
+        handler.Online = true;
+        clock.Advance(TimeSpan.FromMinutes(3));
+        await queue.PumpAsync(endpoint, token);
+        ReportAssert(handler.Attempts == 3 && !File.Exists(Path.Combine(first, "image.png"))
+            && !File.Exists(Path.Combine(second, "image.png")), "hàng đợi gửi tiếp sau khi mạng phục hồi");
+    }
+
+    private sealed class OfflineWebhook : HttpMessageHandler
+    {
+        internal int Attempts { get; private set; }
+        internal bool Online { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Attempts++;
+            return Online
+                ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"id":"12345678"}""") })
+                : Task.FromException<HttpResponseMessage>(new HttpRequestException(HttpRequestError.NameResolutionError, request.RequestUri!.AbsoluteUri));
+        }
     }
 
     private static void CheckWebhookValidation()
@@ -134,6 +245,8 @@ internal static partial class Program
     private sealed class ReportTestClock(DateTimeOffset current) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => current;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => current.UtcTicks;
         internal void Advance(TimeSpan duration) => current += duration;
     }
 

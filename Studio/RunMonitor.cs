@@ -72,31 +72,53 @@ public partial class MainWindow
         finally { stoppingRun = false; }
     }
 
+    private int monitorTabIndex;
+
     private void RenderMonitor()
     {
         var card = Card("Phiên chạy");
         card.Children.Add(Buttons(("start", "Bắt đầu"), ("pause", "Tạm ngưng"), ("stop", "Kết thúc")));
         macroStatus = Caption();
         liveStatus = Caption();
-        card.Children.Add(macroStatus);
-        card.Children.Add(liveStatus);
-        runChecklist = new StackPanel();
-        card.Children.Add(runChecklist);
-        monitorIndicators = new WrapPanel();
-        monitorSignalIndicators = new WrapPanel();
-        var signalsCard = Card("Nhóm và tín hiệu");
         monitorScanStatus = Caption();
         monitorScanStatus.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetLiveSetting(monitorScanStatus, AutomationLiveSetting.Polite);
-        signalsCard.Children.Add(monitorScanStatus);
+        card.Children.Add(macroStatus);
+        card.Children.Add(liveStatus);
+        card.Children.Add(monitorScanStatus);
+        runChecklist = new StackPanel();
+        card.Children.Add(runChecklist);
+
+        var live = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var scan = new StackPanel { Margin = live.Margin };
+        var journal = new StackPanel { Margin = live.Margin };
+        var tabs = new TabControl { Background = Brush("Canvas"), BorderThickness = new Thickness(0) };
+        var tabStyle = (Style)FindResource("StudioSectionTab");
+        tabs.Items.Add(new TabItem { Header = "Trực tiếp", Content = live, Style = tabStyle });
+        tabs.Items.Add(new TabItem { Header = "Tiến độ quét", Content = scan, Style = tabStyle });
+        tabs.Items.Add(new TabItem { Header = "Nhật ký", Content = journal, Style = tabStyle });
+        tabs.SelectedIndex = monitorTabIndex;
+        tabs.SelectionChanged += (_, args) =>
+        {
+            if (args.Source == tabs && tabs.SelectedIndex >= 0)
+            {
+                monitorTabIndex = tabs.SelectedIndex;
+                DrawMonitorIndicators();
+            }
+        };
+        ContentPane.Children.Add(tabs);
+
+        monitorIndicators = new WrapPanel();
+        monitorSignalIndicators = new WrapPanel();
+        var signalsCard = Card("Nhóm và tín hiệu", live);
         signalsCard.Children.Add(new TextBlock { Text = "Nhóm", FontWeight = FontWeights.SemiBold });
         signalsCard.Children.Add(monitorIndicators);
         signalsCard.Children.Add(new TextBlock { Text = "Tín hiệu", FontWeight = FontWeights.SemiBold });
         signalsCard.Children.Add(monitorSignalIndicators);
-        monitorFlow = Card("Luồng phòng và bước nhóm");
-        monitorRules = Card("Luật trong trận");
+        monitorFlow = Card("Luồng phòng và bước nhóm", scan);
+        monitorRules = Card("Luật trong trận", scan);
         monitorLogView = new ListBox { ItemsSource = monitorEntries, Height = 235 };
-        Card("Nhật ký hoạt động").Children.Add(monitorLogView);
+        Card("Nhật ký hoạt động", journal).Children.Add(monitorLogView);
         monitorProblemView = new ListBox { ItemsSource = monitorProblems, MaxHeight = 180, Foreground = Brush("Danger"),
             Visibility = monitorProblems.Count > 0 ? Visibility.Visible : Visibility.Collapsed };
         ScrollViewer.SetHorizontalScrollBarVisibility(monitorProblemView, ScrollBarVisibility.Disabled);
@@ -104,8 +126,7 @@ public partial class MainWindow
         problemText.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
         problemText.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding());
         monitorProblemView.ItemTemplate = new DataTemplate { VisualTree = problemText };
-        Card("Lỗi và cảnh báo").Children.Add(monitorProblemView);
-        RenderMatchReportSettings();
+        Card("Lỗi và cảnh báo", journal).Children.Add(monitorProblemView);
         DrawMonitorIndicators();
     }
 
@@ -244,16 +265,47 @@ public partial class MainWindow
         if (monitorIndicators is null || monitorSignalIndicators is null || monitorFlow is null
             || monitorRules is null || monitorScanStatus is null)
             return;
-        monitorIndicators.Children.Clear();
-        monitorSignalIndicators.Children.Clear();
         var items = lastCompletedScan?.Items ?? monitorScan?.Items;
         var focus = monitorScan?.Items.GetValueOrDefault(monitorScan.Focus);
         ScenarioAdapter.ScanItem? Item(string key) =>
             monitorScan?.Items.GetValueOrDefault(key) ?? items?.GetValueOrDefault(key);
-        monitorScanStatus.Text = workspacePaused ? "Đã tạm ngưng quét"
+        var status = workspacePaused ? "Đã tạm ngưng quét"
             : monitorScan is null ? "Tiến độ quét sẽ hiện khi chạy."
             : focus is null ? monitorScan.Stage
             : $"{monitorScan.Stage} · Đang quét {focus.Name} · {focus.Detail}";
+        if (!workspacePaused && monitorScan is { Phase.Length: > 0 })
+            status = $"{monitorScan.Phase} · {status}";
+        var overdue = items?.Values.Count(item => item.PendingMs > 2000 && item.State == "pending") ?? 0;
+        if (overdue > 0)
+            status += $" · {overdue} mục chưa quét xong sau 2 giây";
+        if (lastCompletedScan?.ElapsedMs is { } elapsed)
+        {
+            status += $" · Lượt gần nhất {elapsed:N0} ms";
+            if (elapsed > 2000)
+                status += " · Quá 2 giây";
+            var parts = lastCompletedScan.Timings;
+            if (monitorTabIndex == 1 && parts is { Count: > 0 })
+                status += "\n" + string.Join(" · ", parts.Select(part => $"{ScanTimingLabel(part.Key)} {part.Value:N0} ms"));
+        }
+        monitorScanStatus.Foreground = Brush(lastCompletedScan?.ElapsedMs > 2000 || overdue > 0 ? "Danger" : "Muted");
+        monitorScanStatus.Text = status;
+        if (monitorTabIndex == 2)
+            return;
+        if (monitorTabIndex == 0)
+        {
+            DrawLiveIndicators(monitorIndicators, monitorSignalIndicators, items, focus, Item);
+            return;
+        }
+
+        DrawScanRows(monitorFlow, monitorRules, Item);
+    }
+
+    private void DrawLiveIndicators(WrapPanel groupsPanel, WrapPanel signalsPanel,
+        Dictionary<string, ScenarioAdapter.ScanItem>? items, ScenarioAdapter.ScanItem? focus,
+        Func<string, ScenarioAdapter.ScanItem?> Item)
+    {
+        groupsPanel.Children.Clear();
+        signalsPanel.Children.Clear();
         var groupRows = records.Where(row => row[0] == "monitorGroup")
             .GroupBy(row => row[1], StringComparer.OrdinalIgnoreCase)
             .ToDictionary(rows => rows.Key, rows => rows.First(), StringComparer.OrdinalIgnoreCase);
@@ -272,7 +324,7 @@ public partial class MainWindow
             var detail = string.Join("\n", checks.Select(item => $"{item.Name} · {ScanState(item.State)} · {item.Detail}")
                 .Prepend(note).Where(text => text.Length != 0));
             var state = scanning ? "đang quét" : active ? "bật" : "chờ";
-            AddIndicator(monitorIndicators, group, state, detail, scanning ? "scanning" : active ? "matched" : "waiting");
+            AddIndicator(groupsPanel, group, state, detail, scanning ? "scanning" : active ? "matched" : "waiting");
         }
         var signals = records.Where(row => row[0] == "monitorSignal").Select(row => row[1]).Concat(runtimeSignals.Keys)
             .Distinct(StringComparer.OrdinalIgnoreCase);
@@ -282,15 +334,18 @@ public partial class MainWindow
             var active = runtimeSignals.TryGetValue(signal, out var payload);
             var state = item?.State == "scanning" || item?.State == "error" ? item.State
                 : active ? "active" : item?.State ?? "idle";
-            AddIndicator(monitorSignalIndicators, signal, ScanState(state),
+            AddIndicator(signalsPanel, signal, ScanState(state),
                 string.Join("\n", new[] { item?.Detail, payload }.Where(text => !string.IsNullOrWhiteSpace(text))), state);
         }
 
-        if (monitorIndicators.Children.Count == 0)
-            monitorIndicators.Children.Add(EmptyBlocks("Chưa có nhóm."));
-        if (monitorSignalIndicators.Children.Count == 0)
-            monitorSignalIndicators.Children.Add(EmptyBlocks("Chưa có tín hiệu."));
+        if (groupsPanel.Children.Count == 0)
+            groupsPanel.Children.Add(EmptyBlocks("Chưa có nhóm."));
+        if (signalsPanel.Children.Count == 0)
+            signalsPanel.Children.Add(EmptyBlocks("Chưa có tín hiệu."));
+    }
 
+    private void DrawScanRows(StackPanel monitorFlow, StackPanel monitorRules, Func<string, ScenarioAdapter.ScanItem?> Item)
+    {
         // Card owns its heading. Keep it when refreshing the rows.
         while (monitorFlow.Children.Count > 1)
             monitorFlow.Children.RemoveAt(monitorFlow.Children.Count - 1);
@@ -312,7 +367,7 @@ public partial class MainWindow
             {
                 var scan = Item(row[1]);
                 var state = row[5] == "0" ? "disabled" : scan?.State ?? "idle";
-                var detail = scan?.Detail ?? row[6];
+                var detail = Details(scan?.Detail ?? row[6], PendingScanText(scan));
                 monitorFlow.Children.Add(new TextBlock
                 {
                     Text = $"{row[4]} · {ScanState(state)} · {detail}", Foreground = ScanColors(state).Ink,
@@ -336,26 +391,36 @@ public partial class MainWindow
             var title = Details(row[1], row[2], ScanState(state));
             monitorRules.Children.Add(new TextBlock
             {
-                Text = Details(title, scan?.Detail ?? ""), Foreground = ScanColors(state).Ink,
+                Text = Details(title, scan?.Detail ?? "", PendingScanText(scan)), Foreground = ScanColors(state).Ink,
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 4)
             });
         }
-
-        static void AddIndicator(WrapPanel panel, string name, string status, string detail, string state)
-        {
-            var (ink, fill) = ScanColors(state);
-            panel.Children.Add(new Border { Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(7, 4, 7, 4),
-                Background = fill, CornerRadius = new CornerRadius(5),
-                ToolTip = string.IsNullOrWhiteSpace(detail) ? null : new TextBlock
-                    { Text = detail, MaxWidth = 450, TextWrapping = TextWrapping.Wrap },
-                Child = new TextBlock { Text = $"{name} · {status}", Foreground = ink, TextWrapping = TextWrapping.Wrap } });
-        }
     }
+
+    private static void AddIndicator(WrapPanel panel, string name, string status, string detail, string state)
+    {
+        var (ink, fill) = ScanColors(state);
+        panel.Children.Add(new Border { Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(7, 4, 7, 4),
+            Background = fill, CornerRadius = new CornerRadius(5),
+            ToolTip = string.IsNullOrWhiteSpace(detail) ? null : new TextBlock
+                { Text = detail, MaxWidth = 450, TextWrapping = TextWrapping.Wrap },
+            Child = new TextBlock { Text = $"{name} · {status}", Foreground = ink, TextWrapping = TextWrapping.Wrap } });
+    }
+
+    private static string PendingScanText(ScenarioAdapter.ScanItem? item) =>
+        item is { PendingMs: > 0, State: "pending" } ? $"Đã quét dở {item.PendingMs:N0} ms" : "";
+
+    private static string ScanTimingLabel(string key) => key switch
+    {
+        "capture" => "Chụp nền", "exitCheck" => "Sau trận", "phaseOcr" => "OCR pha",
+        "signals" => "Tín hiệu", "rules" => "Luật và thao tác",
+        "evaluateRules" => "Xét luật", "dispatch" => "Gửi thao tác", "voteIcons" => "Quét ô Voting", _ => key
+    };
 
     private static string ScanState(string state) => state switch
     {
         "scanning" => "đang quét", "active" => "đang phát", "matched" => "đã khớp",
-        "miss" => "chưa khớp", "waiting" => "đang chờ", "pending" => "quét tiếp lượt sau",
+        "miss" => "đã quét · chưa khớp", "waiting" => "đang chờ", "pending" => "quét tiếp lượt sau",
         "queued" => "đã vào hàng đợi", "done" => "đã thực hiện",
         "error" => "lỗi", "disabled" => "đã tắt", _ => "chưa quét"
     };

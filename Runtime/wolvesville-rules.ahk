@@ -1,7 +1,7 @@
-﻿class WolvesvilleRules {
+class WolvesvilleRules {
     __New(macro) {
         this.macro := macro
-        this.path := A_ScriptDir "\Wolvesville.ini"
+        this.path := LegacyConfigPath("Wolvesville.ini")
         this.regions := Map()
         this.regions.CaseSense := "Off"
         this.rules := []
@@ -66,19 +66,10 @@
     }
 
     SaveRegion(name, capture, left, top, width, height) {
-        previous := this.regions.Get(name, 0)
         this.regions[name] := {x: left + capture.area.x - capture.client.x,
             y: top + capture.area.y - capture.client.y, w: width, h: height,
             clientW: capture.client.w, clientH: capture.client.h}
-        try this.Save()
-        catch as err {
-            if previous
-                this.regions[name] := previous
-            else
-                this.regions.Delete(name)
-            throw err
-        }
-        return "Đã lưu vùng " name " vào Wolvesville.ini."
+        return "Đã lưu vùng " name "."
     }
 
     EditRule(index) {
@@ -395,7 +386,6 @@
                 updated[index] := rule
             else
                 updated.Push(rule)
-            this.Save(updated)
             this.rules := updated
             this.CloseEditor()
             this.Refresh()
@@ -542,7 +532,6 @@
         updated := this.rules.Clone()
         updated.RemoveAt(row)
         try {
-            this.Save(updated)
             this.rules := updated
             this.Refresh()
         } catch as err {
@@ -570,7 +559,6 @@
             seen[rule.name] := true
         }
         try {
-            this.Save(updated)
             this.rules := updated
             this.Refresh()
             this.ruleList.Modify(other, "Select Focus Vis")
@@ -580,100 +568,7 @@
         }
     }
 
-    Load() {
-        if this.macro.manager.studio && EnvGet("WOLVESVILLE_STUDIO_JSON") = "1"
-            return
-        if !FileExist(this.path)
-            return
-        Loop Parse IniRead(this.path, "Regions", , ""), Chr(10), Chr(13) {
-            pair := StrSplit(A_LoopField, "=", , 2)
-            if pair.Length != 2 || !RegExMatch(pair[2], "^(\d+,){5}\d+$")
-                continue
-            values := StrSplit(pair[2], ",")
-            this.regions[pair[1]] := {x: Integer(values[1]), y: Integer(values[2]),
-                w: Integer(values[3]), h: Integer(values[4]), clientW: Integer(values[5]), clientH: Integer(values[6])}
-        }
-        Loop Min(100, Integer(IniRead(this.path, "Rules", "Count", "0"))) {
-            section := "Rule" A_Index
-            conditions := []
-            Loop Min(100, Integer(IniRead(this.path, section, "Count", "0"))) {
-                kind := Integer(IniRead(this.path, section, "Kind" A_Index, "0"))
-                if kind >= 1 && kind <= this.types.Length
-                    conditions.Push({kind: kind, region: IniRead(this.path, section, "Region" A_Index, ""),
-                        value: IniRead(this.path, section, "Value" A_Index, ""),
-                        enabled: Integer(IniRead(this.path, section, "ConditionEnabled" A_Index, "1")),
-                        negated: Integer(IniRead(this.path, section, "ConditionNot" A_Index, "0")),
-                        gate: IniRead(this.path, section, "ConditionGate" A_Index, "")})
-            }
-            mode := Integer(IniRead(this.path, section, "Mode", "1"))
-            program := []
-            Loop Min(100, Max(0, Integer(IniRead(this.path, section, "ProgramCount", "0")))) {
-                block := section "Block" A_Index
-                program.Push({kind: IniRead(this.path, block, "Kind", ""),
-                    depth: Integer(IniRead(this.path, block, "Depth", "0")),
-                    branch: Integer(IniRead(this.path, block, "Branch", "0")),
-                    a: IniRead(this.path, block, "A", ""), b: IniRead(this.path, block, "B", ""),
-                    c: IniRead(this.path, block, "C", ""), x: IniRead(this.path, block, "X", ""),
-                    y: IniRead(this.path, block, "Y", "")})
-            }
-            this.rules.Push({name: IniRead(this.path, section, "Name", section),
-                mode: Max(1, Min(4, mode)), target: IniRead(this.path, section, "Target", ""),
-                after: IniRead(this.path, section, "After", ""), once: Integer(IniRead(this.path, section, "Once", "0")),
-                skill: Integer(IniRead(this.path, section, "Skill", "0")),
-                opening: Integer(IniRead(this.path, section, "Opening", "0")),
-                exclude: Integer(IniRead(this.path, section, "Exclude", "0")),
-                group: IniRead(this.path, section, "Group", "In-match"),
-                action: Max(1, Min(4, Integer(IniRead(this.path, section, "Action", "1")))),
-                outputSignal: IniRead(this.path, section, "OutputSignal", ""),
-                enabled: Integer(IniRead(this.path, section, "Enabled", "1")), conditions: conditions, program: program})
-        }
-    }
-
-    Save(rules?) {
-        if this.macro.manager.studio
-            return
-        if !IsSet(rules)
-            rules := this.rules
-        temp := this.path ".tmp"
-        try {
-            FileOpen(temp, "w", "UTF-16").Close()
-            this.actions.Write(temp)
-            for name, area in this.regions
-                IniWrite(Format("{},{},{},{},{},{}", area.x, area.y, area.w, area.h, area.clientW, area.clientH),
-                    temp, "Regions", name)
-            IniWrite(rules.Length, temp, "Rules", "Count")
-            for index, rule in rules {
-                section := "Rule" index
-                for key in ["Name", "Mode", "Target", "After", "Once", "Skill", "Opening", "Exclude", "Group", "Action", "Enabled"]
-                    IniWrite(rule.%StrLower(key)%, temp, section, key)
-                IniWrite(rule.HasOwnProp("outputSignal") ? rule.outputSignal : "", temp, section, "OutputSignal")
-                IniWrite(rule.conditions.Length, temp, section, "Count")
-                for number, condition in rule.conditions {
-                    IniWrite(condition.kind, temp, section, "Kind" number)
-                    IniWrite(condition.region, temp, section, "Region" number)
-                    IniWrite(condition.value, temp, section, "Value" number)
-                    IniWrite(condition.enabled, temp, section, "ConditionEnabled" number)
-                    IniWrite(this.IsNegated(condition) ? 1 : 0, temp, section, "ConditionNot" number)
-                    IniWrite(condition.gate, temp, section, "ConditionGate" number)
-                }
-                if this.programs.Has(rule) {
-                    IniWrite(rule.program.Length, temp, section, "ProgramCount")
-                    for number, item in rule.program {
-                        for key in ["Kind", "Depth", "Branch", "A", "B", "C"]
-                            IniWrite(item.%StrLower(key)%, temp, section "Block" number, key)
-                        if item.HasOwnProp("x") && item.x != "" {
-                            IniWrite(item.x, temp, section "Block" number, "X")
-                            IniWrite(item.y, temp, section "Block" number, "Y")
-                        }
-                    }
-                }
-            }
-            FileMove(temp, this.path, true)
-        } finally {
-            if FileExist(temp)
-                FileDelete(temp)
-        }
-    }
+    Load() => WolvesvilleLegacyIni.LoadRules(this)
 
     Prepare() {
         this.ResetRound()
@@ -794,7 +689,10 @@
     }
 
     RunFrame(hwnd, client, cache) {
+        started := A_TickCount
         waitingForSkill := this.CollectActions(hwnd, client, cache)
+        this.macro.RecordScanTime("evaluateRules", started)
+        started := A_TickCount
         this.PromoteReadyWork()
         lengths := [this.ready[1].Length, this.ready[2].Length, this.ready[3].Length]
         for level, queue in this.ready {
@@ -810,10 +708,13 @@
                         queue.InsertAt(1, job)
                     throw err
                 }
-                if this.macro.matchInputCheckAt = -1
+                if this.macro.matchInputCheckAt = -1 {
+                    this.macro.RecordScanTime("dispatch", started)
                     return
+                }
             }
         }
+        this.macro.RecordScanTime("dispatch", started)
     }
 
     PromoteReadyWork() {
@@ -1083,7 +984,8 @@
             cache.Delete("conditionDetail")
         result := this.EvaluateRule(rule, hwnd, client, cache, excluded)
         detail := result && result.slot && result.slot != "slot0" ? "Đích " result.slot : "Điều kiện của luật"
-        this.ScanRule(rule, result ? "matched" : "miss", cache.Get("voteDetail",
+        state := result ? "matched" : cache.Has("selfDetail") && cache.Has("own-seat-pending") ? "pending" : "miss"
+        this.ScanRule(rule, state, cache.Get("voteDetail",
             cache.Get("timerDetail", cache.Get("selfDetail", result ? detail : cache.Get("conditionDetail", detail)))))
         return result
     }
@@ -1159,6 +1061,7 @@
             if selfBound && SubStr(condition.region, -1) = "*" && this.IsImageCondition(condition.kind) {
                 selfSeat := this.SelfSeat(hwnd, client, cache)
                 cache["selfDetail"] := selfSeat ? "Tên hồng ở slot" selfSeat " · " condition.value
+                    : cache.Has("own-seat-pending") ? "Đang dò tiếp tên hồng trong các ô người chơi"
                     : "Chưa thấy tên hồng trong các ô người chơi"
                 if !selfSeat
                     return 0
@@ -1358,7 +1261,8 @@
         }
         if !templates
             templates := this.images.Get(file, 0)
-        if file = "name.png" && RegExMatch(name, "i)^selfrole\d+$")
+        nameTag := file = "name.png" && RegExMatch(name, "i)^(slot|selfrole)\d+$")
+        if nameTag
             area.h := Min(area.h, Max(1, Round(58 * area.sy)))
         roleIcon := RegExMatch(file, "i)^(?:ingame-role|priest|gunner|couple)\.png$")
             && RegExMatch(name, "i)^(slot|selfrole)\d+$")
@@ -1373,7 +1277,7 @@
         }
         if !templates
             return false
-        if roleIcon && this.macro.scanning && this.macro.background {
+        if (roleIcon || nameTag) && this.macro.scanning && this.macro.background {
             bounds := area.x "|" area.y "|" area.w "|" area.h "|" client.w "|" client.h
             search := this.seatSearches.Get(key, 0)
             if !search || search.bounds != bounds {
@@ -1381,7 +1285,7 @@
                     this.seatSearches.Clear()
                 this.seatSearches[key] := search := {bounds: bounds, row: -1, attempt: 1}
             }
-            search.until := A_TickCount + 15
+            search.until := A_TickCount + (nameTag ? 8 : 15)
             hit := this.macro.Find(hwnd, area, templates, cache, search)
             if !IsObject(hit) && hit = -1 {
                 cache["pending|" key] := true
@@ -1421,7 +1325,11 @@
 
     NameAtSeat(seat, hwnd, client, cache) {
         prefix := this.regions.Has("selfrole" seat) ? "selfrole" : "slot"
-        return this.RegionHasImage("name.png", prefix seat, hwnd, client, cache, this.nameMasks)
+        region := prefix seat
+        matched := this.RegionHasImage("name.png", region, hwnd, client, cache, this.nameMasks)
+        if cache.Has("pending|seat-image|name.png|" region)
+            cache["own-seat-pending"] := true
+        return matched
     }
 
     PinkTemplates(file, cuff := false) {
@@ -1465,8 +1373,11 @@
             return 0
         }
         key := "vote-badges|" prefix
-        if !cache.Has(key)
+        if !cache.Has(key) {
+            started := A_TickCount
             cache[key] := this.ScanHandIconSlots(prefix, hwnd, client, cache)
+            this.macro.RecordScanTime("voteIcons", started)
+        }
         badges := cache[key]
         elapsed := " · " badges.checked " ô / " badges.elapsed " ms"
         if badges.confirmed {

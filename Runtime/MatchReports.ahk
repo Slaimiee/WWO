@@ -23,7 +23,12 @@ class WolvesvilleMatchReports {
     }
 
     Reset() {
+        if this.HasOwnProp("roleJob") && this.roleJob
+            try ComCall(9, this.roleJob.info)
+        this.roleJob := 0
+        this.hasOcrRole := false
         this.stage := ""
+        this.overviewMatchId := ""
         this.lobbyAt := this.matchAt := this.firstPhaseAt := this.nextRole := 0
         this.initialRole := this.finalRole := ""
     }
@@ -37,43 +42,76 @@ class WolvesvilleMatchReports {
     }
 
     Match(confirmedStart) {
+        global studioBridge
         if !this.enabled || this.stage = "match" || this.stage = "reported"
             return
         this.stage := "match"
         this.firstPhaseAt := this.Tick()
         this.matchAt := confirmedStart ? this.firstPhaseAt : 0
+        if IsSet(studioBridge) && studioBridge.runId {
+            try {
+                this.overviewMatchId := this.NewId()
+                studioBridge.Publish("EVENT_MATCH_OVERVIEW", {matchId: this.overviewMatchId, result: "joined"})
+            }
+        }
     }
 
     ObserveRole(hwnd, client, cache) {
-        if !this.enabled || this.stage != "match" || this.Tick() < this.nextRole
+        if !this.enabled || this.stage != "match"
             return
-        now := this.Tick()
-        this.nextRole := now + 1500
-        try role := this.ReadRole(hwnd, client, cache)
-        catch {
-            this.macro.ScanCheckpoint()
+        this.ReadReadyRole()
+        if this.roleJob || this.Tick() < this.nextRole
             return
-        }
-        if role {
-            if !this.initialRole && this.matchAt && now - this.firstPhaseAt <= 12000
-                this.initialRole := role
-            this.finalRole := role
+        this.nextRole := this.Tick() + 1000
+        try {
+            if !this.hasOcrRole && (role := this.CachedRole(hwnd, client, cache))
+                this.SetRole(role)
+            this.StartRoleRead(hwnd, client, cache)
         }
     }
 
-    ReadRole(hwnd, client, cache) {
+    ReadReadyRole() {
+        if this.roleJob {
+            status := 0
+            try {
+                ComCall(7, this.roleJob.info, "Int*", &status)
+                if status = 0 && A_TickCount < this.roleJob.timeout
+                    return
+                lines := this.macro.rules.ocr.FinishLines(this.roleJob, 0)
+                if lines.Length = 1 {
+                    role := Trim(RegExReplace(lines[1], "i)^(?:Your role|Vai trò(?: của bạn)?)\s*:\s*"))
+                    if RegExMatch(role, "^[\p{L}][\p{L}\h-]{1,47}$") && !RegExMatch(role, "i)^(?:your role|vai trò)$") {
+                        this.hasOcrRole := true
+                        this.SetRole(role)
+                    }
+                }
+            }
+            this.roleJob := 0
+        }
+    }
+
+    SetRole(role) {
+        if !this.initialRole && this.matchAt && this.Tick() - this.firstPhaseAt <= 12000
+            this.initialRole := role
+        this.finalRole := role
+    }
+
+    StartRoleRead(hwnd, client, cache) {
         rules := this.macro.rules
         for name in ["own-role", "self-role"] {
             if !rules.regions.Has(name)
                 continue
-            text := rules.ReadText(name, hwnd, client, cache)
-            if text.lines.Length = 1 {
-                role := Trim(RegExReplace(text.lines[1], "i)^(?:Your role|Vai trò(?: của bạn)?)\s*:\s*"))
-                if RegExMatch(role, "^[\p{L}][\p{L}\h-]{1,47}$") && !RegExMatch(role, "i)^(?:your role|vai trò)$")
-                    return role
-            }
+            pending := rules.CaptureText(name, hwnd, client, cache)
+            if !this.HasOwnProp("roleEngine")
+                this.roleEngine := rules.ocr.CreateEngine()
+            this.roleJob := rules.ocr.StartLines(pending.image, 0, 0, this.roleEngine)
+            return
         }
-        if seat := rules.SelfSeat(hwnd, client, cache) {
+    }
+
+    CachedRole(hwnd, client, cache) {
+        rules := this.macro.rules
+        if seat := cache.Get("own-seat", 0) {
             region := rules.regions.Has("selfrole" seat) ? "selfrole" seat : "slot" seat
             for file, role in Map("ingame-role.png", "Sói", "priest.png", "Mục sư", "gunner.png", "Xạ thủ")
                 if rules.RegionHasImage(file, region, hwnd, client, cache)
@@ -88,17 +126,28 @@ class WolvesvilleMatchReports {
         return ""
     }
 
-    BeforeContinue(step, hwnd, client) {
+    BeforeContinue(step, hwnd, client, cache) {
+        global studioBridge
         if !this.enabled || this.stage = "reported" || step.stage != 3 || step.wait
             return false
         if !RegExMatch(step.file, "i)^continues?\.png$") && !RegExMatch(step.label, "i)\bContinue\b")
             return false
+        this.ReadReadyRole()
         this.stage := "reported"
         now := this.Tick()
         try {
-            bitmap := this.Capture(hwnd, client)
+            bitmap := this.Capture(hwnd, client, cache)
             id := this.NewId()
-            this.pending.Push({bitmap: bitmap, manifest: {id: id, capturedAtUnixMs: this.UnixMs(),
+            title := this.macro.rules.ScreenArea("result-title", client)
+            if !title
+                title := this.macro.rules.ScreenArea("result", client)
+            if title {
+                title.x -= client.x
+                title.y -= client.y
+            }
+            runId := IsSet(studioBridge) ? studioBridge.runId : ""
+            this.pending.Push({bitmap: bitmap, title: title, matchId: this.overviewMatchId, runId: runId,
+                manifest: {id: id, capturedAtUnixMs: this.UnixMs(),
                 lobbyMs: this.lobbyAt && this.matchAt ? Max(0, this.matchAt - this.lobbyAt) : WolvesvilleJson.Null,
                 matchMs: this.matchAt ? Max(0, now - this.matchAt) : WolvesvilleJson.Null,
                 initialRole: this.initialRole ? this.initialRole : WolvesvilleJson.Null,
@@ -110,19 +159,15 @@ class WolvesvilleMatchReports {
         }
     }
 
-    Capture(hwnd, client) {
+    Capture(hwnd, client, cache) {
         if !this.macro.manager.CheckBinding() || this.macro.manager.bound.hwnd != hwnd
             throw Error("Cửa sổ Wolvesville đã mất khóa.")
-        try {
-            frame := this.macro.BackgroundFrame(hwnd, client, Map())
-            if frame.IsFlat(frame.ColorAt(0, 0))
-                throw Error("Cửa sổ trả về ảnh kết quả trống.")
-            return frame
-        } catch as err {
-            if !this.ClientUncovered(hwnd, client)
-                throw err
+        if !this.macro.background && this.ClientUncovered(hwnd, client)
             return ScreenBitmap.Copy(client.w, client.h, client.x, client.y)
-        }
+        frame := this.macro.BackgroundFrame(hwnd, client, cache)
+        if frame.IsFlat(frame.ColorAt(0, 0))
+            throw Error("Cửa sổ trả về ảnh kết quả trống.")
+        return frame
     }
 
     ClientUncovered(hwnd, client) {
@@ -151,6 +196,13 @@ class WolvesvilleMatchReports {
         if !this.enabled || !this.pending.Length
             return
         report := this.pending.RemoveAt(1)
+        if report.matchId && report.title && IsSet(studioBridge) && report.runId = studioBridge.runId {
+            try {
+                outcome := this.ReadOutcome(report.bitmap, report.title)
+                if outcome && report.runId = studioBridge.runId
+                    studioBridge.Publish("EVENT_MATCH_OVERVIEW", {matchId: report.matchId, result: outcome})
+            }
+        }
         folder := this.root "\" report.manifest.id
         try {
             DirCreate(folder)
@@ -168,6 +220,40 @@ class WolvesvilleMatchReports {
             this.ReportError(err)
         }
         this.Schedule()
+    }
+
+    ReadOutcome(frame, area) {
+        if area.w > Ceil(area.sx * 900) || area.h > Ceil(area.sy * 160)
+            return ""
+        title := ScreenBitmap.Copy(area.w, area.h, area.x, area.y, frame.handle)
+        matches := []
+        for result in ["victory", "defeat"] {
+            for sample in this.macro.LoadSamples(result ".png") {
+                w := Max(1, Round(sample.bitmap.w * area.sx))
+                h := Max(1, Round(sample.bitmap.h * area.sy))
+                if w > title.w || h > title.h
+                    continue
+                template := this.macro.ScaledSample(sample, w, h)
+                if title.FindPixels(template, 0, 0, title.w, title.h, this.macro.tolerance) {
+                    matches.Push(result)
+                    break
+                }
+            }
+        }
+        if matches.Length = 1
+            return matches[1]
+        if !this.HasOwnProp("outcomeOcr")
+            this.outcomeOcr := WolvesvilleOCR()
+        result := ""
+        for line in this.outcomeOcr.Read(title) {
+            if RegExMatch(line, "i)^\s*(Victory|Defeat)\s*$", &found) {
+                current := StrLower(found[1])
+                if result && result != current
+                    return ""
+                result := current
+            }
+        }
+        return result
     }
 
     ReportError(err) {

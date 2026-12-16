@@ -48,23 +48,23 @@ internal sealed class PipeServerManager : IDisposable
 
     public static async Task<PipeServerManager> StartAsync(string? profileDirectory = null, string? reportDirectory = null)
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk")))
-            directory = directory.Parent;
-        if (directory is null)
-            throw new IOException("Không tìm thấy wolvesville-studio-engine.ahk.");
-        var profile = profileDirectory ?? directory.FullName;
+        var directory = FindProjectRoot() ?? throw new IOException("Không tìm thấy worker trong thư mục Runtime.");
+        var profile = profileDirectory ?? DefaultProfilePath(directory);
+        Directory.CreateDirectory(profile);
 
         var session = Guid.NewGuid().ToString("N");
         var name = $"WolvesvilleStudio-{session}";
-        var start = new ProcessStartInfo(FindAutoHotkey()) { WorkingDirectory = directory.FullName, UseShellExecute = false };
+        var start = new ProcessStartInfo(FindAutoHotkey(directory)) { WorkingDirectory = directory, UseShellExecute = false };
         start.ArgumentList.Add("/ErrorStdOut");
-        start.ArgumentList.Add(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk"));
+        start.ArgumentList.Add(EngineScript(directory));
         start.ArgumentList.Add(name);
         start.ArgumentList.Add(Environment.ProcessId.ToString());
-        start.Environment["WOLVESVILLE_STUDIO_JSON"] = profileDirectory is not null ||
-            File.Exists(Path.Combine(profile, "Wolvesville.Studio.json")) ? "1" : "0";
+        var migrateLegacy = !File.Exists(Path.Combine(profile, ScenarioProfileArchive.ProfileFile))
+            && (HasLegacyProfile(profile) || (profileDirectory is null && HasLegacyProfile(Path.Combine(directory, "Runtime", "Legacy"))));
+        start.Environment["WOLVESVILLE_STUDIO_JSON"] = migrateLegacy ? "0" : "1";
+        start.Environment["WOLVESVILLE_LEGACY_DEFAULTS"] = profileDirectory is null ? "1" : "0";
         start.Environment["WOLVESVILLE_RESOURCES"] = Path.Combine(profile, "Resources");
+        start.Environment["WOLVESVILLE_PROFILE"] = profile;
         start.Environment.Remove("WOLVESVILLE_REPORTS");
         if (reportDirectory is not null)
             start.Environment["WOLVESVILLE_REPORTS"] = Path.GetFullPath(reportDirectory);
@@ -407,7 +407,7 @@ internal sealed class PipeServerManager : IDisposable
                 break;
             case "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or "EVENT_RECOGNITION_DIAGNOSTIC"
                 or "EVENT_RECORD_FRAME" or "EVENT_RECORD_STOPPED" or "EVENT_GROUP_UPDATE" or "EVENT_SCAN_PROGRESS"
-                or "EVENT_MATCH_REPORT_READY":
+                or "EVENT_MATCH_REPORT_READY" or "EVENT_MATCH_OVERVIEW":
                 EventReceived?.Invoke(message.Clone());
                 break;
         }
@@ -445,11 +445,32 @@ internal sealed class PipeServerManager : IDisposable
         catch (Exception) { Dispose(); }
     }
 
-    private static string FindAutoHotkey()
+    internal static string EngineScript(string root) => Path.Combine(root, "Runtime", "wolvesville-studio-engine.ahk");
+
+    internal static bool HasLegacyProfile(string directory) =>
+        File.Exists(Path.Combine(directory, "Wolvesville.ini")) || File.Exists(Path.Combine(directory, "Wolvesville-setup.ini"));
+
+    internal static string? FindProjectRoot()
+    {
+        if (PackagedRuntime.Root is { } bundled)
+            return bundled;
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(EngineScript(directory.FullName)))
+            directory = directory.Parent;
+        return directory?.FullName;
+    }
+
+    internal static string DefaultProfilePath(string projectRoot) =>
+        PackagedRuntime.IsBundled ? PackagedRuntime.ProfilePath : projectRoot;
+
+    internal static string FindAutoHotkey(string rootDirectory)
     {
         var configured = Environment.GetEnvironmentVariable("WOLVESVILLE_AHK");
         if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
             return configured;
+        var portable = Path.Combine(rootDirectory, "Runtime", "AutoHotkey64.exe");
+        if (File.Exists(portable))
+            return portable;
         var roots = new[]
         {
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
@@ -43,15 +44,22 @@ public partial class MainWindow : Window
     private TextBlock? macroStatus;
     private TextBlock? liveStatus;
 
-    private static readonly (string Key, string Title, string Description)[] Pages =
+    private static readonly (string Key, string Title, string Description, string Icon)[] Pages =
     [
-        ("connect", "Kết nối & Thu mẫu", "Khóa cửa sổ, ghi thao tác và quản lý vùng nhận diện."),
-        ("design", "Thiết kế Kịch bản", "Chọn linh kiện, ghép khối và chỉnh thuộc tính trên cùng một màn hình."),
-        ("monitor", "Chạy & Giám sát", "Điều khiển phiên, theo dõi tín hiệu và xem nhật ký.")
+        ("connect", "Kết nối & Thư viện", "Khóa cửa sổ, ghi thao tác và quản lý vùng nhận diện.", "\uE8B7"),
+        ("design", "Kịch bản", "Chỉnh luồng phòng, nhóm, tín hiệu và luật.", "\uE943"),
+        ("monitor", "Chạy & Giám sát", "Điều khiển phiên và theo dõi tiến độ quét.", "\uE768"),
+        ("reports", "Báo cáo", "Thiết lập Discord và theo dõi việc gửi báo cáo.", "\uE9D9")
     ];
+    private readonly List<TextBlock> navigationLabels = [];
+    private bool sidebarCollapsed;
 
-    public MainWindow()
+    public MainWindow() : this(DefaultMatchReportDirectory) { }
+
+    internal MainWindow(string reportDirectory)
     {
+        matchReportDirectory = reportDirectory;
+        overview = new SessionOverviewJournal(reportDirectory);
         InitializeComponent();
         InstallStudioHelp();
         var settingsPath = FindStudioSettings();
@@ -59,12 +67,34 @@ public partial class MainWindow : Window
             RestoreStudioSettings(settingsPath);
         foreach (var item in Pages)
         {
-            var button = new Button { Content = item.Title, Style = (Style)FindResource("NavButton"),
-                Margin = new Thickness(0, 0, 5, 4), Padding = new Thickness(9, 4, 9, 4) };
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            var icon = new TextBlock { Text = item.Icon, FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(icon);
+            var label = new TextBlock { Text = item.Title, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(label);
+            navigationLabels.Add(label);
+            var button = new Button { Content = row, Style = (Style)FindResource("NavButton"),
+                ToolTip = item.Title, Padding = new Thickness(9, 4, 9, 4) };
+            icon.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(Foreground)) { Source = button });
+            label.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(Foreground)) { Source = button });
+            AutomationProperties.SetName(button, item.Title);
+            AutomationProperties.SetAutomationId(button, $"StudioNavigation-{item.Key}");
             button.Click += async (_, _) => await SelectMainTab(item.Key);
             navigation.Add(item.Key, button);
             Navigation.Children.Add(button);
         }
+        SidebarToggle.Click += (_, _) =>
+        {
+            sidebarCollapsed = !sidebarCollapsed;
+            Sidebar.Width = sidebarCollapsed ? 62 : 208;
+            SidebarTitle.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+            foreach (var label in navigationLabels)
+                label.Visibility = SidebarTitle.Visibility;
+            var labelText = sidebarCollapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng";
+            AutomationProperties.SetName(SidebarToggle, labelText);
+            SidebarToggle.ToolTip = labelText;
+        };
         Loaded += async (_, _) =>
         {
             StartReportQueue();
@@ -103,10 +133,10 @@ public partial class MainWindow : Window
 
     private static string? FindStudioSettings()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk")))
-            directory = directory.Parent;
-        return directory is null ? null : Path.Combine(directory.FullName, "StudioSettings.ini");
+        if (PackagedRuntime.IsBundled)
+            return Path.Combine(PackagedRuntime.ProfilePath, "StudioSettings.ini");
+        var directory = PipeServerManager.FindProjectRoot();
+        return directory is null ? null : Path.Combine(directory, "StudioSettings.ini");
     }
 
     private void RestoreStudioSettings(string path)
@@ -267,13 +297,17 @@ public partial class MainWindow : Window
         };
         foreach (var item in navigation)
             item.Value.IsEnabled = !capturing;
-        StatusLine.Text = page == "control" ? state.WindowStatus : "";
+        StatusLine.Text = page == "control" && activeTab == "connect" ? state.WindowStatus : "";
+        StatusLine.Visibility = string.IsNullOrWhiteSpace(StatusLine.Text) ? Visibility.Collapsed : Visibility.Visible;
         if (boundStatus is not null)
             boundStatus.Text = state.BoundTarget;
         if (macroStatus is not null)
             macroStatus.Text = state.Message;
         if (liveStatus is not null)
+        {
             liveStatus.Text = state.LiveStatus;
+            liveStatus.Visibility = string.IsNullOrWhiteSpace(state.LiveStatus) ? Visibility.Collapsed : Visibility.Visible;
+        }
         UpdateMonitor(state.Message);
         foreach (var (key, enabled) in new[] { ("start", state.CanStart), ("pause", state.CanPause), ("stop", state.CanStop),
             ("bind", state.CanBind), ("unlock", state.CanUnbind), ("offscreen", state.CanOffscreen),
@@ -343,6 +377,14 @@ public partial class MainWindow : Window
             activeTab = "connect";
         else if (page != "control")
             activeTab = "design";
+        blockSection = page switch
+        {
+            "setup" => "flow",
+            "groups" => "groups",
+            "transmit" => "signals",
+            "rules" => "rules",
+            _ => blockSection
+        };
         var editingProgram = page == "program";
         PageScroll.Visibility = editingProgram ? Visibility.Collapsed : Visibility.Visible;
         ProgramPane.Visibility = editingProgram ? Visibility.Visible : Visibility.Collapsed;
@@ -388,6 +430,11 @@ public partial class MainWindow : Window
         switch (page)
         {
             case "control":
+                if (activeTab == "reports")
+                {
+                    RenderMatchReportSettings();
+                    break;
+                }
                 if (activeTab == "monitor")
                 {
                     RenderMonitor();
@@ -594,7 +641,7 @@ public partial class MainWindow : Window
         finally { busy = false; }
     }
 
-    private StackPanel Card(string title, Grid? host = null, int column = 0)
+    private StackPanel Card(string title, Panel? host = null, int column = 0)
     {
         var body = new StackPanel();
         body.Children.Add(new TextBlock { Text = title, FontSize = 17, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });

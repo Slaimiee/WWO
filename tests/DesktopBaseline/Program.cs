@@ -22,6 +22,11 @@ internal static partial class Program
             return CheckFixtures();
         if (args is ["--asset-fixtures-only"])
             return CheckAssetFixtures();
+        if (args is ["LEGACY-01"])
+        {
+            CheckLegacyImport().GetAwaiter().GetResult();
+            return 0;
+        }
         if (args is ["--crash-host", var profile])
         {
             RunCrashHost(profile).GetAwaiter().GetResult();
@@ -43,7 +48,7 @@ internal static partial class Program
     private static TestCase[] Cases() =>
     [
         new("AUTHOR-01-roundtrip", "Custom", CheckAuthoring, Background: true, InspectorOnly: true),
-        new("REPORT-01-match", "Start", CheckCompleteReport, Background: true, MatchReport: true),
+        new("REPORT-01-match", "Start", CheckCompleteReport, Background: true, HoldContinue: true, MatchReport: true),
         new("REPORT-02-mid-match", "Discussion", CheckPartialReport, Background: true, MatchReport: true),
         new("LP-01-play", "Play", async t => await t.Clicks("Play", "Custom", "Create", "Start")),
         new("LP-01-custom", "Custom", async t => await t.Clicks("Custom", "Create", "Start")),
@@ -302,20 +307,16 @@ internal static partial class Program
 
     private static async Task<bool> CheckWatchdog()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk")))
-            directory = directory.Parent;
-        if (directory is null)
-            throw new DirectoryNotFoundException("Wolvesville runtime not found.");
-        var executable = Environment.GetEnvironmentVariable("WOLVESVILLE_AHK")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AutoHotkey", "v2", "AutoHotkey64.exe");
+        var directory = PipeServerManager.FindProjectRoot()
+            ?? throw new DirectoryNotFoundException("Wolvesville runtime not found.");
+        var executable = PipeServerManager.FindAutoHotkey(directory);
         var session = Guid.NewGuid().ToString("N");
         var pipeName = $"WolvesvilleStudio-{session}";
         using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        var launch = new ProcessStartInfo(executable) { WorkingDirectory = directory.FullName };
+        var launch = new ProcessStartInfo(executable) { WorkingDirectory = directory };
         launch.ArgumentList.Add("/ErrorStdOut");
-        launch.ArgumentList.Add(Path.Combine(directory.FullName, "wolvesville-studio-engine.ahk"));
+        launch.ArgumentList.Add(PipeServerManager.EngineScript(directory));
         launch.ArgumentList.Add(pipeName);
         launch.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
         launch.Environment["WOLVESVILLE_STUDIO_JSON"] = "1";
@@ -435,7 +436,10 @@ internal static partial class Program
         Add("role", Fixture.Role);
         Add("phase", Fixture.Phase);
         if (test.MatchReport)
+        {
             Add("own-role", Fixture.ReportRole);
+            Add("result-title", Fixture.ReportTitle);
+        }
         Add("discussion-target", Fixture.KeyTarget);
         for (var i = 0; i < Fixture.Slots.Length; i++)
         {
@@ -543,6 +547,7 @@ internal static partial class Program
         internal bool Connected { get; set; }
         internal ConcurrentQueue<ScenarioAdapter.RuntimeEvent> Events { get; } = new();
         internal ConcurrentQueue<string> ReadyReports { get; } = new();
+        internal ConcurrentQueue<(string MatchId, string Result)> MatchOutcomes { get; } = new();
 
         internal TraceLog(string directory) =>
             writer = new StreamWriter(Path.Combine(directory, "trace.jsonl")) { AutoFlush = true };
@@ -559,6 +564,11 @@ internal static partial class Program
             var type = item.GetProperty("type").GetString();
             if (type == "EVENT_MATCH_REPORT_READY")
                 ReadyReports.Enqueue(item.GetProperty("body").GetProperty("reportId").GetString()!);
+            if (type == "EVENT_MATCH_OVERVIEW")
+            {
+                var body = item.GetProperty("body");
+                MatchOutcomes.Enqueue((body.GetProperty("matchId").GetString()!, body.GetProperty("result").GetString()!));
+            }
             if (type is "EVENT_TX_UPDATE" or "EVENT_BLOCK_ACTIVE" or "EVENT_RUN_STATE" or
                 "EVENT_RECOGNITION_DIAGNOSTIC" or "EVENT_GROUP_UPDATE" or "EVENT_SCAN_PROGRESS")
                 Events.Enqueue(ScenarioAdapter.DecodeEvent(item));

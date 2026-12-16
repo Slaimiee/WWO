@@ -9,5 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Wolvesville.ico" />
+    <EmbeddedResource Include="$(PortableRuntimeArchive)" LogicalName="WolvesvilleStudio.Runtime.zip"
+                      Condition="'$(PortableRuntimeArchive)' != ''" />
   </ItemGroup>
 </Project>

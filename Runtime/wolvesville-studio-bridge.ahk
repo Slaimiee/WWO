@@ -1,4 +1,4 @@
-﻿class WolvesvilleStudioBridge extends StudioBridgeTransport {
+class WolvesvilleStudioBridge extends StudioBridgeTransport {
     AuthoringCommand(verb, page, action := "", row := 0, fields := unset, target := "") {
         if verb = "state"
             return [this.State()]
@@ -476,7 +476,6 @@
                 group.receives.Push(item.name)
                 if group.receiveMode >= 3
                     group.receiveMode := 2
-                r.Save()
                 this.blockStatus := "Nhóm " group.name " sẽ chờ tín hiệu " item.name "."
             case "pickPoint":
                 this.pickedPoint := ""
@@ -583,7 +582,6 @@
                     a: "Mẫu: OCR đọc Voting → Transmit phát → Receive mở nhóm → luật ghi trạng thái.", b: "", c: ""}]}
         r.programs.EnsureIds(rule)
         r.rules.Push(rule)
-        r.Save()
         r.Refresh()
         a.Refresh()
         a.tx.Refresh()
@@ -794,7 +792,6 @@
         rule := updated[index].Clone()
         rule.program := instructions
         updated[index] := rule
-        r.Save(updated)
         r.rules := updated
         this.programIndex := index
         this.programStatus := "Đã lưu " instructions.Length " khối."

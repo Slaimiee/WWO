@@ -28,9 +28,14 @@ IDE-01-preview kiểm vùng và màu pixel trả về qua pipe. Quét thử xác
 
 AUTHOR-01-roundtrip mở các trang và trình chỉnh sửa qua Named Pipe. Ca này nạp hồ sơ cũ studio-compat-1, lưu bước và nhánh chương trình, sau đó đối chiếu cây biểu thức cùng ảnh mẫu sau vòng xuất/nhập ZIP. Ca thử cũng xác minh các trường của phản hồi, ID khi đổi thứ tự và yêu cầu Start bị từ chối khi revision trên đĩa đã thay đổi.
 
-    dotnet run --project tests/DesktopBaseline --no-build -- AUTHOR-01-roundtrip
+LEGACY-01 mở một hồ sơ thử chỉ có INI, kiểm bước và tần số quét đã chuyển sang JSON rồi sửa INI cũ để xác nhận lần khởi động sau chỉ dùng JSON.
 
-REPORT-QUEUE dùng một máy chủ HTTP tại địa chỉ loopback. Ca thử kiểm multipart, Retry-After, khởi động lại hàng đợi, chống gửi trùng, xác nhận không chắc chắn và thời hạn lưu ảnh 24 giờ. REPORT-01-match và REPORT-02-mid-match dùng cửa sổ giả lập bị che và không cấu hình Discord. Bộ thử kiểm PNG ghi lại màn hình trước Continue, vai thay đổi trong trận và mốc thời gian thiếu khi vào giữa trận.
+    dotnet run --project tests/DesktopBaseline --no-build -- AUTHOR-01-roundtrip
+    dotnet run --project tests/DesktopBaseline --no-build -- LEGACY-01
+
+REPORT-QUEUE dùng một máy chủ HTTP tại địa chỉ loopback. Ca thử kiểm multipart, Retry-After, khởi động lại hàng đợi, chống gửi trùng, xác nhận không chắc chắn và thời hạn lưu ảnh 24 giờ. Ca lỗi DNS xác nhận cả hàng đợi ngừng thử gửi trong thời gian chờ và gửi tiếp khi kết nối phục hồi. REPORT-01-match và REPORT-02-mid-match dùng cửa sổ giả lập bị che. Bộ thử kiểm PNG trước Continue, vai thay đổi và mốc thời gian thiếu khi vào giữa trận. REPORT-01-match giữ yêu cầu gửi ở trạng thái đang chờ và xác nhận worker vẫn bấm Play again, OK và nhận diện pha trận tiếp theo.
+
+REPORT-QUEUE cũng kiểm tin tổng quan dạng chữ, khoảng gửi mặc định, thời gian tạm ngưng, đổi khoảng trong phiên và phục hồi phiên gián đoạn. Hai ca desktop nhận diện Victory và Defeat từ vùng tiêu đề trên ảnh trước Continue và kiểm kết quả có cùng mã với lượt vào trận.
 
     dotnet run --project tests/DesktopBaseline --no-build -- REPORT-QUEUE
     dotnet run --project tests/DesktopBaseline --no-build -- REPORT-01-match

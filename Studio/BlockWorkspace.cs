@@ -415,6 +415,8 @@ public partial class MainWindow
 
     private void RenderBlocks(bool withInspector = false)
     {
+        var designTabs = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+        ContentPane.Children.Add(designTabs);
         var workspace = new Grid();
         workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(135) });
         workspace.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
@@ -431,7 +433,7 @@ public partial class MainWindow
             var item = new MenuItem { Header = label };
             item.Click += async (_, _) =>
             {
-                blockSection = "groups";
+                blockSection = "signals";
                 await StartWorkspaceCapture(action);
             };
             captureChoices.Items.Add(item);
@@ -461,8 +463,8 @@ public partial class MainWindow
         workspace.Children.Add(canvas);
         var categories = new[]
         {
-            ("flow", "Luồng phòng", Blue), ("groups", "Nhóm và tín hiệu", Teal),
-            ("rules", "Luật và điều kiện", Violet)
+            ("flow", "Luồng phòng", Blue), ("groups", "Nhóm", Teal),
+            ("signals", "Tín hiệu", Teal), ("rules", "Luật & Điều kiện", Violet)
         };
         var selector = new List<(string Key, BlockColor Color, Button Button)>();
         foreach (var (key, title, color) in categories)
@@ -475,8 +477,9 @@ public partial class MainWindow
                 return Task.CompletedTask;
             });
             button.HorizontalContentAlignment = HorizontalAlignment.Left;
-            button.Margin = new Thickness(0, 0, 0, 7);
-            palette.Children.Add(button);
+            button.Margin = new Thickness(0, 0, 6, 4);
+            AutomationProperties.SetAutomationId(button, $"ScenarioSection-{key}");
+            designTabs.Children.Add(button);
             selector.Add((key, color, button));
         }
         AddLibrary("Nhóm", "blockGroup", "editGroup");
@@ -535,6 +538,7 @@ public partial class MainWindow
             {
                 case "flow": RenderBlockFlow(canvas); break;
                 case "groups": RenderBlockGroups(canvas); break;
+                case "signals": RenderBlockSignals(canvas); break;
                 case "rules": RenderBlockRules(canvas); break;
                 case "library": RenderBlockLibrary(canvas); break;
             }
@@ -544,7 +548,7 @@ public partial class MainWindow
     private void RenderBlockFlow(Panel canvas)
     {
         var setup = BlockLane(canvas, "Cài đặt nhanh theo từng bước", Blue);
-        BlockToolbar(setup, "Khóa cửa sổ trong Kết nối & Thu mẫu để bắt đầu.",
+        BlockToolbar(setup, "Khóa cửa sổ trong Kết nối & Thư viện để bắt đầu.",
             ("Nạp mẫu chuẩn Wolvesville", () =>
             {
                 if (running || MessageBox.Show(this, "Thay danh sách bước ngoài trận bằng mẫu Wolvesville gồm 5 bước?",
@@ -623,13 +627,6 @@ public partial class MainWindow
             AddGroup(canvas, row);
         foreach (var row in groups)
             AddGroup(canvas, row);
-        var independent = transmits.Where(row => !names.Contains(row[3])).ToArray();
-        var section = BlockLane(canvas, "Transmit độc lập", Teal);
-        foreach (var row in independent)
-            section.Children.Add(TransmitTile(row));
-        if (independent.Length == 0)
-            section.Children.Add(EmptyBlocks("Chưa có tín hiệu phát độc lập."));
-
         void AddGroup(Panel host, string[] group, int depth = 0)
         {
             var number = Index(group);
@@ -673,22 +670,38 @@ public partial class MainWindow
                 AddGroup(depth < 3 ? children : canvas, child, depth + 1);
         }
 
-        Border TransmitTile(string[] row)
+    }
+
+    private void RenderBlockSignals(Panel canvas)
+    {
+        BlockToolbar(canvas, "Mở tín hiệu để chỉnh cách nhận diện và nhóm phát.",
+            ("+ Tín hiệu", () => BlockCommand("newTransmit")), ("Quản lý tín hiệu", () => ShowPage("transmit")));
+        var sources = Blocks("blockTransmit").GroupBy(row => row[3], StringComparer.OrdinalIgnoreCase).ToArray();
+        if (sources.Length == 0)
+            canvas.Children.Add(EmptyBlocks("Chưa có tín hiệu. Bấm + Tín hiệu để tạo."));
+        foreach (var source in sources.OrderBy(group => group.Key.Length != 0))
         {
-            var match = row[5] switch { "1" => $"thấy ảnh {row[7]}", "3" => $"thấy điểm ảnh {row[7]}",
-                "4" => "thấy mẫu FindText", _ => $"đọc được chữ khớp {row[7]}" };
-            var hold = row[8].Length > 0 ? $" và giữ đến khi có tín hiệu {row[8]}" : "";
-            var tile = TrackRuntimeTile(AddBlockTools(BlockTile($"Phát tín hiệu {row[2]}",
-                $"Phát khi {match} tại vùng {row[6]}{hold}.", Teal,
-                () => BlockCommand("editTransmit", Index(row))), "pickTransmit", Index(row), probe: "transmit"), row[2], signal: true);
-            if (row[5] == "1") AttachAssetPreview(tile, row[7]);
-            var source = BlockButton("⬡ Kéo tín hiệu", () => Task.CompletedTask);
-            source.HorizontalAlignment = HorizontalAlignment.Left;
-            source.IsEnabled = !running;
-            EnableSignalDrag(source, Index(row));
-            ((StackPanel)tile.Child).Children.Add(source);
-            return tile;
+            var lane = BlockLane(canvas, source.Key.Length == 0 ? "Phát độc lập" : $"Nhóm phát · {source.Key}", Teal);
+            foreach (var row in source)
+                lane.Children.Add(TransmitTile(row));
         }
+    }
+
+    private Border TransmitTile(string[] row)
+    {
+        var match = row[5] switch { "1" => $"thấy ảnh {row[7]}", "3" => $"thấy điểm ảnh {row[7]}",
+            "4" => "thấy mẫu FindText", _ => $"đọc được chữ khớp {row[7]}" };
+        var hold = row[8].Length > 0 ? $" và giữ đến khi có tín hiệu {row[8]}" : "";
+        var tile = TrackRuntimeTile(AddBlockTools(BlockTile($"Phát tín hiệu {row[2]}",
+            $"Phát khi {match} tại vùng {row[6]}{hold}.", Teal,
+            () => BlockCommand("editTransmit", Index(row))), "pickTransmit", Index(row), probe: "transmit"), row[2], signal: true);
+        if (row[5] == "1") AttachAssetPreview(tile, row[7]);
+        var source = BlockButton("⬡ Kéo tín hiệu", () => Task.CompletedTask);
+        source.HorizontalAlignment = HorizontalAlignment.Left;
+        source.IsEnabled = !running;
+        EnableSignalDrag(source, Index(row));
+        ((StackPanel)tile.Child).Children.Add(source);
+        return tile;
     }
 
     private void EnableSignalDrag(Button source, int signal)

@@ -37,14 +37,11 @@ internal sealed class AssetScene : IDisposable
 
     internal static void CopyProfile(string output)
     {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "wolvesville-studio-engine.ahk")))
-            root = root.Parent;
-        if (root is null)
-            throw new DirectoryNotFoundException("Could not find the Wolvesville workspace.");
+        var root = WolvesvilleStudio.PipeServerManager.FindProjectRoot()
+            ?? throw new DirectoryNotFoundException("Could not find the Wolvesville workspace.");
         Directory.CreateDirectory(output);
-        File.Copy(Path.Combine(root.FullName, "Wolvesville.Studio.json"), Path.Combine(output, "Wolvesville.Studio.json"));
-        var src = Path.Combine(root.FullName, "Resources");
+        File.Copy(Path.Combine(root, "Wolvesville.Studio.json"), Path.Combine(output, "Wolvesville.Studio.json"));
+        var src = Path.Combine(root, "Resources");
         foreach (var file in Directory.EnumerateFiles(src, "*.png", SearchOption.AllDirectories))
         {
             var dest = Path.Combine(output, "Resources", Path.GetRelativePath(src, file));

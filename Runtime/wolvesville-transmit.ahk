@@ -1,4 +1,4 @@
-﻿class WolvesvilleTransmit {
+class WolvesvilleTransmit {
     __New(actions) {
         this.actions := actions
         this.macro := actions.macro
@@ -8,26 +8,7 @@
         this.Reset()
     }
 
-    Load(path) {
-        this.items := []
-        Loop Min(200, Max(0, Integer(IniRead(path, "Transmit", "Count", "0")))) {
-            section := "Transmit" A_Index
-            this.items.Push({name: IniRead(path, section, "Name", section), owner: IniRead(path, section, "Owner", ""),
-                source: Integer(IniRead(path, section, "Source", "1")), region: IniRead(path, section, "Region", ""),
-                value: IniRead(path, section, "Value", ""), mode: Integer(IniRead(path, section, "Mode", "1")),
-                stop: IniRead(path, section, "Stop", ""), payloadExpression: IniRead(path, section, "PayloadExpression", "")})
-        }
-    }
-
-    Write(path) {
-        IniWrite(this.items.Length, path, "Transmit", "Count")
-        for index, item in this.items
-            for key in ["Name", "Owner", "Source", "Region", "Value", "Mode", "Stop"]
-                IniWrite(item.%StrLower(key)%, path, "Transmit" index, key)
-        for index, item in this.items
-            if item.HasOwnProp("payloadExpression") && item.payloadExpression
-                IniWrite(item.payloadExpression, path, "Transmit" index, "PayloadExpression")
-    }
+    Load(path) => WolvesvilleLegacyIni.LoadTransmits(this, path)
 
     Has(name) {
         for item in this.items
@@ -504,13 +485,7 @@
     }
 
     Save(updated) {
-        previous := this.items
         this.items := updated
-        try this.actions.rules.Save()
-        catch as err {
-            this.items := previous
-            throw err
-        }
         this.Refresh()
         this.Select(0)
     }

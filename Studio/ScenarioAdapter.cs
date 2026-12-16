@@ -9,8 +9,9 @@ internal static partial class ScenarioAdapter
     internal sealed record Request(string[][] Rows, JsonElement? Program = null);
     internal sealed record RuntimeEvent(string Type, string RunId, int Revision, long Sequence,
         string Key, string State, string? Detail, ScanProgress? Scan = null);
-    internal sealed record ScanItem(string Kind, string Name, string State, string Detail, string Group);
-    internal sealed record ScanProgress(string Stage, string Focus, bool Finished, string LastStep, Dictionary<string, ScanItem> Items);
+    internal sealed record ScanItem(string Kind, string Name, string State, string Detail, string Group, int PendingMs = 0);
+    internal sealed record ScanProgress(string Stage, string Focus, bool Finished, string LastStep,
+        Dictionary<string, ScanItem> Items, int? ElapsedMs = null, Dictionary<string, int>? Timings = null, string? Phase = null);
     private static readonly JsonSerializerOptions ScanOptions = new() { PropertyNameCaseInsensitive = true };
 
     public static Request WorkspaceCommand(string command, int row, int target) =>
